@@ -840,7 +840,8 @@ def panel_max_gw(panel: pd.DataFrame, season: str) -> int:
     The panel holds finished gameweeks only, so this is the last finished GW
     the model saw. ``build_gw_xp`` stamps it on every row as ``panel_max_gw``
     and ``waiver.read_gw_xp`` rejects an ``xp_gw{N}`` file unless it equals
-    the bootstrap's last finished gameweek (N-1 between gameweeks, N-2 while
+    the last finished gameweek (``gameweeks.finished_gameweeks``: the bootstrap
+    flag, or every fixture ended; N-1 between gameweeks, N-2 while
     N-1 is in play) — an xP file trained on an unrefreshed panel is stale
     even if its ``gw`` matches.
     """

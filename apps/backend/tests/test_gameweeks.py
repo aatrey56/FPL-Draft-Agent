@@ -169,6 +169,42 @@ def test_unfinished_gameweek_is_excluded_from_panel(tmp_path):
     pd.testing.assert_frame_equal(got, want)
 
 
+def _write_gw2_fixtures(root, flags: list[tuple[bool, bool]]) -> None:
+    """Give GW2's live.json fixtures with (finished_provisional, finished) flags."""
+    path = root / "gw/2/live.json"
+    live = json.loads(path.read_text())
+    live["fixtures"] = [{"id": i, "finished_provisional": prov, "finished": done}
+                        for i, (prov, done) in enumerate(flags)]
+    path.write_text(json.dumps(live))
+
+
+def test_gameweek_enters_the_panel_once_every_fixture_has_ended(tmp_path):
+    """Regression (minutes lag): the bootstrap flags a GW finished a day or more
+    after its last match, so an early next deadline ran a whole GW behind."""
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, False)])
+    got = gameweeks.ingest_local(tmp_path / "gw", tmp_path / "bootstrap/bootstrap-static.json",
+                                 "2026-27", 38)
+    assert set(got["gw"]) == {1, 2}
+
+
+def test_one_fixture_still_in_play_keeps_the_gameweek_out(tmp_path):
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True), (False, False)])
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+    _write_gw2_fixtures(tmp_path, [])                         # no fixtures listed: not over
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+
+
+def test_without_a_gw_root_only_the_bootstrap_flag_counts(tmp_path):
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True)])
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap) == {1}
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1, 2}
+
+
 def test_main_calls_guard_and_defaults_to_nested_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(gameweeks, "_repo_root", lambda: tmp_path)
     flat = tmp_path / "data/derived/ml/player_gameweeks.parquet"

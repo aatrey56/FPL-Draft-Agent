@@ -404,14 +404,16 @@ _RANK_BY_HORIZON = {"1": "next1", "3": "next3", "ros": "ros"}
 HORIZON_XP_TOLERANCE = 1e-6
 
 
-def resolve_scorer(scorer: str, bootstrap: dict,
-                   ml_dir: Path) -> tuple[pd.DataFrame | None, dict[str, Any]]:
+def resolve_scorer(scorer: str, bootstrap: dict, ml_dir: Path,
+                   gw_root: Path | None = None) -> tuple[pd.DataFrame | None, dict[str, Any]]:
     """The next-GW xP frame for the requested scorer, plus run metadata.
 
     ``model`` reads ``<ml_dir>/xp_gw{N}.parquet`` for the bootstrap's next
-    event and requires its panel to end at the bootstrap's last finished
-    gameweek (see ``read_gw_xp``); a missing, unreadable or stale file falls
-    back to the heuristic for everyone.
+    event and requires its panel to end at the last finished gameweek
+    (``gameweeks.finished_gameweeks(bootstrap, gw_root)`` — pass the season's
+    raw ``gw`` dir so a GW whose fixtures have all ended counts, as it does
+    for the panel; see ``read_gw_xp``); a missing, unreadable or stale file
+    falls back to the heuristic for everyone.
     The metadata (merged into the waiver_plan / my_week JSON) records what
     actually ran, never just what was asked for:
 
@@ -428,7 +430,7 @@ def resolve_scorer(scorer: str, bootstrap: dict,
     if event is None:
         frame, reason = None, "no upcoming gameweek in the bootstrap"
     else:
-        last_finished = max(finished_gameweeks(bootstrap), default=0)
+        last_finished = max(finished_gameweeks(bootstrap, gw_root), default=0)
         frame, reason = read_gw_xp(Path(ml_dir) / f"xp_gw{event}.parquet", event,
                                    last_finished)
     if reason:
@@ -465,8 +467,11 @@ def read_horizon_xp(path: Path, expected_gw: int | None, last_finished: int | No
 
 
 def resolve_horizon(horizon: str, gw_xp: pd.DataFrame | None, bootstrap: dict,
-                    ml_dir: Path) -> tuple[pd.DataFrame | None, dict[str, Any]]:
+                    ml_dir: Path,
+                    gw_root: Path | None = None) -> tuple[pd.DataFrame | None, dict[str, Any]]:
     """The 3-GW horizon frame for the model scorer, plus run metadata.
+
+    ``gw_root`` is passed to ``finished_gameweeks`` as in ``resolve_scorer``.
 
     Read only when the match xP is in use (``gw_xp`` not None): the heuristic
     scorer never mixes model values in. The metadata is merged into the
@@ -486,7 +491,7 @@ def resolve_horizon(horizon: str, gw_xp: pd.DataFrame | None, bootstrap: dict,
     if gw_xp is None:
         return None, meta
     event = next_event(bootstrap)
-    last_finished = max(finished_gameweeks(bootstrap), default=0)
+    last_finished = max(finished_gameweeks(bootstrap, gw_root), default=0)
     frame, reason = read_horizon_xp(Path(ml_dir) / f"xp_horizon_gw{event}.parquet", event,
                                     last_finished, gw_xp)
     if reason:
@@ -1536,8 +1541,9 @@ def main(argv: list[str] | None = None) -> int:
     seasons = pd.read_parquet(paths.seasons_table_path(args.data_root))
     ml_dir = paths.derived_root(args.season, args.data_root) / "ml"
 
-    gw_xp, scorer_meta = resolve_scorer(args.scorer, bootstrap, ml_dir)
-    horizon_xp, horizon_meta = resolve_horizon(args.horizon, gw_xp, bootstrap, ml_dir)
+    gw_xp, scorer_meta = resolve_scorer(args.scorer, bootstrap, ml_dir, raw_root / "gw")
+    horizon_xp, horizon_meta = resolve_horizon(args.horizon, gw_xp, bootstrap, ml_dir,
+                                               raw_root / "gw")
     season_panel = load_season_panel(ml_dir / "player_gameweeks.parquet", args.season)
     minutes_through_gw = (int(season_panel["gw"].max())
                           if season_panel is not None and not season_panel.empty else None)

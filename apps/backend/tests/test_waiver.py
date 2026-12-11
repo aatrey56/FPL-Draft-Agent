@@ -474,6 +474,33 @@ def test_resolve_scorer_rejects_a_panel_behind_the_last_finished_gameweek(tmp_pa
         "but the last finished gw is 4 (panel not refreshed; stale)")
 
 
+def _gw5_over(root):
+    """A raw gw/ dir where every GW5 fixture has ended (bootstrap not yet finished)."""
+    (root / "gw/5").mkdir(parents=True)
+    (root / "gw/5/live.json").write_text(json.dumps(
+        {"elements": {}, "fixtures": [{"finished_provisional": True, "finished": False}]}))
+    return root / "gw"
+
+
+def test_resolve_scorer_counts_a_played_out_gameweek_before_the_bootstrap_does(tmp_path):
+    """Regression (minutes lag): once GW5's fixtures have all ended the panel
+    holds GW5, so a file trained through GW5 is fresh, not stale."""
+    gw_root = _gw5_over(tmp_path / "raw")
+    _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=5).to_parquet(tmp_path / "xp_gw6.parquet")
+    frame, meta = wv.resolve_scorer("model", MID_GW6, tmp_path, gw_root)
+    assert frame is not None and not meta["xp_fallback"]
+    # without the raw gw dir the bootstrap alone says GW4: the same file is rejected
+    frame, meta = wv.resolve_scorer("model", MID_GW6, tmp_path)
+    assert frame is None and "last finished gw is 4" in meta["xp_fallback_reason"]
+
+
+def test_resolve_scorer_rejects_a_file_built_before_the_gameweek_played_out(tmp_path):
+    gw_root = _gw5_over(tmp_path / "raw")
+    _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=4).to_parquet(tmp_path / "xp_gw6.parquet")
+    frame, meta = wv.resolve_scorer("model", MID_GW6, tmp_path, gw_root)
+    assert frame is None and "last finished gw is 5" in meta["xp_fallback_reason"]
+
+
 def test_resolve_scorer_rejects_a_mid_gameweek_file_once_the_gameweek_finishes(tmp_path):
     """The file built mid-GW (panel through 4) goes stale when GW5 finishes."""
     _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=4).to_parquet(tmp_path / "xp_gw6.parquet")

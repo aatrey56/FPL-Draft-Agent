@@ -21,6 +21,7 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,16 +130,43 @@ func planningEvent(cal bootstrapCalendar, now time.Time) int {
 	return planning
 }
 
-// lastFinishedEvent is the highest finished event id in the bootstrap, 0
-// before GW1 finishes (Python: max(finished_gameweeks(bootstrap), default=0)).
-func lastFinishedEvent(cal bootstrapCalendar) int {
+// lastFinishedEvent is the highest finished event id, 0 before GW1 finishes
+// (Python: max(finished_gameweeks(bootstrap, gw_root), default=0)). An event
+// counts when the bootstrap flags it finished or, when gwRoot is set, when
+// every fixture in gwRoot/<id>/live.json has ended (fixturesAllPlayed) — the
+// rule the season panel is built with, so panel_max_gw is compared like for like.
+func lastFinishedEvent(cal bootstrapCalendar, gwRoot string) int {
 	last := 0
 	for _, e := range cal.Events.Data {
-		if e.Finished && e.ID > last {
+		if e.ID <= last {
+			continue
+		}
+		if e.Finished || (gwRoot != "" && fixturesAllPlayed(filepath.Join(gwRoot, strconv.Itoa(e.ID), "live.json"))) {
 			last = e.ID
 		}
 	}
 	return last
+}
+
+// fixturesAllPlayed reports whether a GW's live.json lists fixtures and every
+// one has ended (finished_provisional at the whistle, finished once bonus is
+// confirmed). A missing or unreadable file is false.
+func fixturesAllPlayed(path string) bool {
+	var live struct {
+		Fixtures []struct {
+			Finished            bool `json:"finished"`
+			FinishedProvisional bool `json:"finished_provisional"`
+		} `json:"fixtures"`
+	}
+	if err := readJSONFile(path, &live); err != nil || len(live.Fixtures) == 0 {
+		return false
+	}
+	for _, f := range live.Fixtures {
+		if !f.Finished && !f.FinishedProvisional {
+			return false
+		}
+	}
+	return true
 }
 
 // loadPlayerValues returns the model values for the season, or (nil, reason)
@@ -166,7 +194,7 @@ func loadPlayerValues(cfg ServerConfig, season string, now time.Time) (*playerVa
 	}
 	// A GW N export built mid-GW N-1 trains on a panel through N-2; once N-1
 	// finishes that panel is a gameweek behind and the values must be rebuilt.
-	lastFinished := lastFinishedEvent(cal)
+	lastFinished := lastFinishedEvent(cal, filepath.Join(cfg.rawDir(season), "gw"))
 	if doc.PanelMaxGW == nil {
 		return nil, "player_values.json has no panel_max_gw (built before the panel check) — run make derive"
 	}

@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     seasons = pd.read_parquet(paths.seasons_table_path(args.data_root))
     ml_dir = paths.derived_root(args.season, args.data_root) / "ml"
 
-    gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir)
+    gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir, raw_root / "gw")
     players = gw_xp_table(
         bootstrap, seasons, projections_path,
         gw_xp=gw_xp,

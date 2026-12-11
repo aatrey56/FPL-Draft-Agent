@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,12 +181,36 @@ func TestTradeCheckRejectsStalePanel(t *testing.T) {
 
 func TestLastFinishedEvent(t *testing.T) {
 	var cal bootstrapCalendar
-	if got := lastFinishedEvent(cal); got != 0 {
+	if got := lastFinishedEvent(cal, ""); got != 0 {
 		t.Fatalf("no events: got %d, want 0", got)
 	}
 	cal.Events.Data = []deadlineEvent{{ID: 3, Finished: true}, {ID: 1, Finished: true}, {ID: 4}}
-	if got := lastFinishedEvent(cal); got != 3 {
+	if got := lastFinishedEvent(cal, ""); got != 3 {
 		t.Fatalf("got %d, want 3", got)
+	}
+}
+
+func TestLastFinishedEventCountsAPlayedOutGameweek(t *testing.T) {
+	// Regression (minutes lag): GW4's fixtures have all ended but the bootstrap
+	// has not flagged it yet; the panel already holds GW4, so this must say 4.
+	gwRoot := t.TempDir()
+	live := func(gw int, fixtures ...map[string]any) {
+		writeFixture(t, filepath.Join(gwRoot, strconv.Itoa(gw), "live.json"),
+			map[string]any{"elements": map[string]any{}, "fixtures": fixtures})
+	}
+	var cal bootstrapCalendar
+	cal.Events.Data = []deadlineEvent{{ID: 3, Finished: true}, {ID: 4}, {ID: 5}}
+	live(4, map[string]any{"finished": true}, map[string]any{"finished_provisional": true})
+	live(5, map[string]any{"finished_provisional": true}, map[string]any{"finished_provisional": false})
+	if got := lastFinishedEvent(cal, gwRoot); got != 4 {
+		t.Fatalf("got %d, want 4 (GW5 still has a fixture in play)", got)
+	}
+	if got := lastFinishedEvent(cal, ""); got != 3 {
+		t.Fatalf("without a gw root only the bootstrap flag counts: got %d, want 3", got)
+	}
+	live(4) // no fixtures listed: not over
+	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
+		t.Fatalf("empty fixtures: got %d, want 3", got)
 	}
 }
 

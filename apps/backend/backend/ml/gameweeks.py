@@ -210,12 +210,47 @@ def build_dataframe(rows: list[dict]) -> pd.DataFrame:
     return frame
 
 
-def finished_gameweeks(bootstrap: dict) -> set[int]:
-    """Gameweek ids whose bootstrap event is finished (draft or plain-list shape)."""
+def fixtures_all_played(live: dict) -> bool:
+    """True when ``live.json`` lists fixtures and every one has ended.
+
+    ``finished_provisional`` is set at the final whistle; ``finished`` once
+    FPL confirms bonus. Minutes are final at the whistle, bonus points may
+    still be added: the fetcher re-downloads a GW until its bonus is
+    confirmed and derive rebuilds the panel from scratch, so the panel picks
+    the bonus up on a later run.
+    """
+    fixtures = live.get("fixtures") or []
+    return bool(fixtures) and all(f.get("finished_provisional") or f.get("finished")
+                                  for f in fixtures)
+
+
+def finished_gameweeks(bootstrap: dict, gw_root: Path | None = None) -> set[int]:
+    """Gameweek ids that are over (draft or plain-list bootstrap shape).
+
+    A GW counts when its bootstrap event is ``finished``. FPL sets that flag
+    a day or more after the last match. When the next deadline is early (a
+    Friday after a Monday game), waiting for it left the panel, minutes and
+    xP a whole GW behind. So with ``gw_root`` (the season's ``raw/<season>/gw``)
+    a GW also counts once every fixture in its ``live.json`` has ended
+    (``fixtures_all_played``). Every consumer that compares against the
+    panel's last GW must pass the same ``gw_root``.
+    """
     events = bootstrap.get("events") or []
     if isinstance(events, dict):
         events = events.get("data") or []
-    return {int(e["id"]) for e in events if e.get("finished")}
+    finished = {int(e["id"]) for e in events if e.get("finished")}
+    if gw_root is None:
+        return finished
+    for event in events:
+        gw = int(event["id"])
+        path = Path(gw_root) / str(gw) / "live.json"
+        if gw in finished or not path.exists():
+            continue
+        if fixtures_all_played(json.loads(path.read_text(encoding="utf-8"))):
+            logger.info("GW%d: every fixture has ended (bootstrap not yet finished); "
+                        "counted as finished", gw)
+            finished.add(gw)
+    return finished
 
 
 def ingest_local(
@@ -226,12 +261,14 @@ def ingest_local(
 ) -> pd.DataFrame:
     """Ingest local per-GW live.json files for finished gameweeks into the panel.
 
-    An in-progress GW is skipped: its partial rows would otherwise be trained on
-    and scored as a second fixture beside the upcoming-GW stub rows.
+    "Finished" is ``finished_gameweeks(bootstrap, gw_root)``: the bootstrap
+    flag, or every fixture of the GW ended. An in-progress GW is skipped: its
+    partial rows would otherwise be trained on and scored as a second fixture
+    beside the upcoming-GW stub rows.
     """
     bootstrap = json.loads(Path(bootstrap_path).read_text(encoding="utf-8"))
     id_maps = build_id_maps(bootstrap)
-    finished = finished_gameweeks(bootstrap)
+    finished = finished_gameweeks(bootstrap, gw_root)
     rows: list[dict] = []
     for gw in range(1, max_gw + 1):
         if gw not in finished:
