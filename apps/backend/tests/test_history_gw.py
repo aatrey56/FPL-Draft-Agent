@@ -82,3 +82,26 @@ def test_cli_writes_beside_the_archive_and_never_over_it(tmp_path, monkeypatch, 
     assert hg.main(["--seasons", "2023-24", "--football-root", str(tmp_path / "nope"),
                     "--data-root", str(tmp_path / "data")]) == 1
     assert "missing" in capsys.readouterr().out
+
+
+def test_blank_gameweek_gets_a_zero_fixture_row_like_the_native_panel():
+    """Codex regression: no row for a club's blank GW shifted rolling form
+    (mins_l1 after the blank read the last game, not 0)."""
+    src = pd.DataFrame([_fixture_row(1, gw, "Arsenal", "Wolves", xg=0.2) for gw in (28, 30)]
+                       + [_fixture_row(2, gw, "Wolves", "Leeds") for gw in (28, 29, 30)])
+    src["defensive_contribution"] = None                      # unpublished that season
+    panel = hg.season_panel(src, "2023-24").set_index(["code", "gw"])
+    blank = panel.loc[(1, 29)]
+    assert blank["num_fixtures"] == 0 and blank["minutes"] == 0 and blank["expected_goals"] == 0
+    assert not bool(blank["played"]) and not bool(blank["started"])
+    assert pd.isna(blank["opponent_team"]) and blank["team_id"] == panel.loc[(1, 28), "team_id"]
+    assert pd.isna(blank["defensive_contribution"])          # stays NaN, not 0
+    assert len(panel) == 6                                    # no rows outside a player's span
+
+
+def test_excluded_gameweeks_are_not_backfilled_as_blanks():
+    src = pd.DataFrame([_fixture_row(1, gw, "Arsenal", "Wolves", season="2022-23",
+                                     starts=0 if gw < 3 else 1) for gw in (1, 2, 3, 5)]
+                       + [_fixture_row(2, 4, "Wolves", "Leeds", season="2022-23")])
+    panel = hg.season_panel(src, "2022-23")
+    assert sorted(panel[panel["code"] == 1]["gw"]) == [3, 4, 5]   # GW4 blank filled, 1-2 dropped

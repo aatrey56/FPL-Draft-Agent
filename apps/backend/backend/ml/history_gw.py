@@ -113,8 +113,45 @@ def season_panel(fixtures: pd.DataFrame, season: str, allow_no_starts: bool = Fa
     out["element_type"] = out["position"].map(POSITIONS)
     out["played"] = out["minutes"].fillna(0) > 0
     out["started"] = (out["starts"].fillna(0) >= 1) if has_starts else pd.NA
+    out = _with_blank_rows(out, sorted(int(gw) for gw in rows["gw"].unique()), has_starts)
     records = out.reindex(columns=CANONICAL_COLUMNS).to_dict("records")
     return build_dataframe(records)
+
+
+def _with_blank_rows(out: pd.DataFrame, season_gws: list[int], has_starts: bool) -> pd.DataFrame:
+    """Add a zero-fixture row for every blank gameweek inside a player's span.
+
+    The native panel (``gameweeks.parse_gw_live``) has a row for every
+    registered player every gameweek; a blank is ``num_fixtures`` 0 with zero
+    stats. Form features roll over rows, so a missing blank row would shift
+    every window (a player's ``mins_l1`` after a blank would be his last
+    game's, not 0). The source lists only fixtures, so a gameweek of the
+    season with no row between a player's first and last row is a blank for
+    his club. It is filled the native way: stats 0, or NaN where the season
+    never published that stat; team from his previous row. Gameweeks left out
+    of the season (no starts published) are not filled.
+    """
+    stats = [stat for stat in [*INT_STATS, *FLOAT_STATS] if stat in out.columns]
+    published = {stat: out[stat].notna().any() for stat in stats}
+    blanks = []
+    for code, player in out.groupby("code", sort=False):
+        have = set(player["gw"].astype(int))
+        first, last = min(have), max(have)
+        ordered = player.sort_values("gw")
+        for gw in (g for g in season_gws if first < g < last and g not in have):
+            before = ordered[ordered["gw"] < gw].iloc[-1]
+            row = {"code": code, "gw": gw, "season": before["season"],
+                   "season_element_id": before["season_element_id"],
+                   "element_type": before["element_type"], "team_id": before["team_id"],
+                   "opponent_team": None, "opponent_name": None, "was_home": None,
+                   "num_fixtures": 0, "played": False,
+                   "started": False if has_starts else pd.NA}
+            row.update({stat: 0 if published[stat] else None for stat in stats})
+            blanks.append(row)
+    if not blanks:
+        return out
+    return pd.concat([out, pd.DataFrame(blanks)], ignore_index=True).sort_values(
+        ["code", "gw"]).reset_index(drop=True)
 
 
 def build_history(fixtures: pd.DataFrame, seasons: list[str],
