@@ -181,7 +181,9 @@ def parse_gw_live(live: dict, gw: int, season: str, id_maps: dict[str, dict]) ->
             element_type=id_to_type.get(eid), team_id=team_id,
             opponent_team=opponent_team, opponent_name=opponent_name,
             was_home=was_home, num_fixtures=len(fixture_ids),
-            played=minutes > 0, started=_coerce_int(stats.get("starts")) == 1,
+            # ``starts`` counts fixtures started: 2 in a double GW where he
+            # started both. "Started" means at least one.
+            played=minutes > 0, started=(_coerce_int(stats.get("starts")) or 0) >= 1,
         )
         for stat in INT_STATS:
             row[stat] = _coerce_int(stats.get(stat))

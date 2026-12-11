@@ -74,6 +74,25 @@ def test_double_gameweek_nulls_opponent():
     assert row["was_home"] is None
 
 
+def test_double_gameweek_starter_of_both_games_counts_as_started():
+    """Regression: ``started`` was ``starts == 1``, so starting both games of a
+    double GW (starts 2) labelled the row not started."""
+    live = {
+        "fixtures": [{"id": 9, "team_h": 13, "team_a": 1}, {"id": 10, "team_h": 2, "team_a": 13}],
+        "elements": {"430": {"stats": {"minutes": 180, "starts": 2},
+                             "explain": _explain(9, 90) + _explain(10, 90)}},
+    }
+    assert gameweeks.parse_gw_live(live, 1, "2025-26", _maps())[0]["started"] is True
+    live["elements"]["430"]["stats"].update(starts=0, minutes=20)
+    assert gameweeks.parse_gw_live(live, 1, "2025-26", _maps())[0]["started"] is False
+
+
+def test_missing_starts_stat_is_not_started():
+    live = {"fixtures": [{"id": 9, "team_h": 13, "team_a": 1}],
+            "elements": {"430": {"stats": {"minutes": 90}, "explain": _explain(9, 90)}}}
+    assert gameweeks.parse_gw_live(live, 1, "2025-26", _maps())[0]["started"] is False
+
+
 def test_blank_gameweek_no_fixture():
     """A blank GW (0 fixtures, 0 minutes) is played=False, num_fixtures=0."""
     live = {

@@ -83,7 +83,7 @@ One row per `(code, season, gw)`:
 | `was_home` | bool? | null on DGW/blank |
 | `num_fixtures` | int | 0 (blank), 1 (normal), 2 (DGW) |
 | `played` | bool | minutes > 0 |
-| `started` | bool | from `starts` stat (== 1) |
+| `started` | bool | from `starts` stat (>= 1: a double GW can have 2) |
 | `minutes` | int | |
 | `total_points` | int | the match-level target |
 | `goals_scored`, `assists`, `clean_sheets`, `goals_conceded`, `saves` | int | |
