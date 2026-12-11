@@ -148,6 +148,11 @@ TOTAL_GWS = 38
 FIXTURE_MULT_MIN, FIXTURE_MULT_MAX = 0.85, 1.15
 HOME_NUDGE = 1.03
 # Valid draft formations: (DEF, MID, FWD) with exactly 1 GKP, 10 outfielders.
+# element-status values for an unowned player: claimable now vs dropped this
+# week and locked until the next waiver run (see ``free_agent_pools``).
+FREE_STATUS, LOCKED_STATUS = "a", "l"
+# How many locked players' best swaps ``plan`` lists as next-waiver targets.
+LOCKED_TARGETS_N = 5
 FORMATIONS = [(3, 4, 3), (3, 5, 2), (4, 3, 3), (4, 4, 2), (4, 5, 1), (5, 3, 2), (5, 4, 1)]
 # Default prior season (for 2026-27): the season team strengths and club
 # moves are measured on. Callers pass ``paths.prior_season(season)``.
@@ -1427,6 +1432,27 @@ def unprojected_squad(squad: pd.DataFrame, rank_by: str = "next1") -> list[dict[
     } for _, p in rows.iterrows()]
 
 
+def free_agent_pools(element_status: dict) -> tuple[set[int], set[int]]:
+    """``(free, locked)`` element ids among the unowned element-status rows.
+
+    In draft, a player dropped (on waivers or as a free agent) is status
+    ``l`` with no owner: nobody can pick him up until the next waiver run,
+    so he is not a free agent now. Only ``a`` is claimable now. A row with
+    no ``status`` (synthetic or pre-status data) counts as ``a``; any other
+    unowned status is in neither pool.
+    """
+    free, locked = set(), set()
+    for row in element_status.get("element_status", []):
+        if row.get("owner") is not None:
+            continue
+        status = row.get("status", FREE_STATUS)
+        if status == FREE_STATUS:
+            free.add(row["element"])
+        elif status == LOCKED_STATUS:
+            locked.add(row["element"])
+    return free, locked
+
+
 def plan(bootstrap: dict, element_status: dict, seasons: pd.DataFrame,
          projections_path: Path, entry_id: int, top_n: int = 10, *,
          fixtures_by_event: dict | None = None,
@@ -1454,10 +1480,12 @@ def plan(bootstrap: dict, element_status: dict, seasons: pd.DataFrame,
     ``never_drop`` (optional, entries of ``squad_prefs.json``) protects squad
     players from being a drop pick or candidate; see ``apply_never_drop``.
 
-    Free agents are the element-status rows with no owner. Returns
+    Free agents are the element-status rows with no owner and status ``a``
+    (see ``free_agent_pools``); unowned ``l`` (locked) players are ranked
+    separately into ``locked_targets``. Returns
     ``players``, ``squad`` (DataFrames), ``xi_next3_xp``, ``rank_by``,
     ``recommendations``, ``best_by_position``, ``drop_candidates``,
-    ``unprojected_squad``, the
+    ``locked_targets``, ``unprojected_squad``, the
     ``OVERRIDE_REPORT_KEYS`` and ``NEVER_DROP_REPORT_KEYS`` name lists and ``xp_reconciled`` (how many model
     rows were zeroed because the player is now ruled out; see
     ``build_player_table``). No I/O beyond reading ``projections_path``.
@@ -1474,19 +1502,21 @@ def plan(bootstrap: dict, element_status: dict, seasons: pd.DataFrame,
         horizon_xp)
     players, never_drop_report = apply_never_drop(
         players, never_drop or [], next_event(bootstrap))
-    free = {row["element"] for row in element_status.get("element_status", [])
-            if row.get("owner") is None}
+    free, locked = free_agent_pools(element_status)
     players["is_free_agent"] = players["element"].isin(free)
     squad = my_squad(players, element_status, entry_id)
     _, xi_total = best_xi(squad)
     rank_by = rank_key(horizon, gw_xp, horizon_xp)
     ranked = ranked_recs(players, squad, rank_by=rank_by)
+    locked_ranked = ranked_recs(players.assign(is_free_agent=players["element"].isin(locked)),
+                                squad, rank_by=rank_by)
     return {
         "players": players, "squad": squad, "xi_next3_xp": xi_total, "rank_by": rank_by,
         "recommendations": (ranked[:top_n] if rank_by == "legacy"
                             else diversify(ranked, top_n)),
         "best_by_position": best_by_position(ranked),
         "drop_candidates": drop_candidates(squad, rank_by),
+        "locked_targets": locked_ranked[:LOCKED_TARGETS_N],
         "unprojected_squad": unprojected_squad(squad, rank_by),
         **override_report, **never_drop_report,
         "xp_reconciled": int(players["xp_reconciled"].sum()),
@@ -1625,6 +1655,13 @@ def main(argv: list[str] | None = None) -> int:
     for r in recs:
         _print_rec(r)
 
+    if result["locked_targets"]:
+        print(f"\n== LOCKED UNTIL THE NEXT WAIVER RUN (locked_targets: top {LOCKED_TARGETS_N}; "
+              "not claimable now) ==")
+        print(rec_header)
+        for r in result["locked_targets"]:
+            _print_rec(r)
+
     print(f"\n== BEST BY POSITION (best_by_position: top {BEST_BY_POSITION_N} per position, "
           f"each vs that position's drop pick) ==")
     print(rec_header)
@@ -1642,6 +1679,7 @@ def main(argv: list[str] | None = None) -> int:
          "max_recs_per_drop": None if result["rank_by"] == "legacy" else MAX_RECS_PER_DROP,
          "best_by_position": result["best_by_position"],
          "drop_candidates": result["drop_candidates"],
+         "locked_targets": result["locked_targets"],
          "minutes_through_gw": minutes_through_gw, **overrides, **never_drop,
          "unprojected_squad": unknown, "xp_reconciled": result["xp_reconciled"]}, indent=1))
     logger.info("wrote %s", out)

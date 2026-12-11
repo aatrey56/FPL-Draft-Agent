@@ -296,6 +296,7 @@ def test_cli_writes_the_scorer_actually_used(weekly_cli_root, weekly_cli_argv, t
     doc = json.loads(out.read_text())
     assert doc["scorer"] == "heuristic" and doc["scorer_requested"] == "model"
     assert doc["xp_fallback"] is True and "xp_gw6.parquet missing" in doc["xp_fallback_reason"]
+    assert doc["locked_targets"] == []        # written even when nobody is locked
     assert {r["add_xp_source"] for r in doc["recommendations"]} <= {"heuristic"}
 
     xp_path = weekly_cli_root / "derived/2026-27/ml/xp_gw6.parquet"
@@ -742,9 +743,11 @@ def test_seasons_table_without_codes_flags_nobody(tmp_path):
 # ---------------------------------------------------------------------------
 
 def _drop_world(tmp_path, *, departed_status="u", season_panel=None, gw_xp=None,
-                departed_projection=160.0, **plan_kwargs):
+                departed_projection=160.0, free_status=None, **plan_kwargs):
     """My DEFs: Departed (high ROS), Solid, Weak, plus an unprojected Unknown.
-    Free DEFs: FreeA, FreeB and FreeMover (moved clubs, big projection)."""
+    Free DEFs: FreeA, FreeB and FreeMover (moved clubs, big projection).
+    ``free_status`` maps a free DEF's element id to its element-status
+    ``status`` (default: no status field, which counts as available)."""
     projections = [{"code": 400, "projected_points": departed_projection},
                    {"code": 401, "projected_points": 120.0},
                    {"code": 402, "projected_points": 70.0},
@@ -767,7 +770,9 @@ def _drop_world(tmp_path, *, departed_status="u", season_panel=None, gw_xp=None,
             {"id": 52, "code": 300, "web_name": "FreeMover", "element_type": 2, "team": 1, "status": "a"}]}
     status = {"element_status": [
         *({"element": e, "owner": 42} for e in (40, 41, 42, 43)),
-        *({"element": e, "owner": None} for e in (50, 51, 52))]}
+        *({"element": e, "owner": None,
+           **({"status": free_status[e]} if e in (free_status or {}) else {})}
+          for e in (50, 51, 52))]}
     return wv.plan(bootstrap, status, ROLE_SEASONS, proj_path, 42, gw_xp=gw_xp,
                    season_panel=season_panel, **plan_kwargs)
 
@@ -848,6 +853,34 @@ def test_rec_role_fields_are_plain_json_types_when_every_flag_is_known(tmp_path)
     assert rec["club_moved"] is False and type(rec["add_minutes_season"]) is int
     assert result["drop_candidates"][0]["club_moved"] is True       # Weak: Arsenal -> Wolves
     json.loads(jsonutil.dumps_strict({k: result[k] for k in ("recommendations", "drop_candidates")}))
+
+
+@pytest.mark.parametrize("gw_xp", [None, _gw_xp([(410, 5.0), (411, 4.0), (300, 3.0), (402, 1.0)])],
+                         ids=["heuristic", "model"])
+def test_locked_players_are_never_recommended_as_adds(tmp_path, gw_xp):
+    """Regression (GW14, 2026-12-04): players dropped that week (element-status
+    "l", no owner) topped the list although nobody could pick them up until the
+    next waiver run."""
+    result = _drop_world(tmp_path, gw_xp=gw_xp, free_status={50: "l", 51: "a"})
+    adds = {r["add"] for r in result["recommendations"]}
+    assert "FreeA" not in adds and adds == {"FreeB", "FreeMover"}   # FreeMover: no status = "a"
+    assert all(r["add"] != "FreeA" for recs in result["best_by_position"].values() for r in recs)
+    # ...but he is still surfaced, as a next-waiver target
+    assert [r["add"] for r in result["locked_targets"]] == ["FreeA"]
+    assert result["locked_targets"][0]["drop"] == "Departed"
+
+
+def test_unowned_players_with_other_statuses_are_in_neither_pool():
+    status = {"element_status": [
+        {"element": 1, "owner": None, "status": "a"}, {"element": 2, "owner": None, "status": "l"},
+        {"element": 3, "owner": None, "status": "x"}, {"element": 4, "owner": 7, "status": "o"},
+        {"element": 5, "owner": None}]}
+    assert wv.free_agent_pools(status) == ({1, 5}, {2})
+    assert wv.free_agent_pools({}) == (set(), set())
+
+
+def test_no_locked_players_gives_an_empty_locked_targets_list(tmp_path):
+    assert _drop_world(tmp_path)["locked_targets"] == []
 
 
 def test_heuristic_ranking_no_longer_leads_with_a_benched_club_mover(tmp_path):
