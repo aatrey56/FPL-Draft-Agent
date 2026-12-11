@@ -136,7 +136,7 @@ def player_warning_items(row: pd.Series) -> list[tuple[str, str]]:
         items.append((WARNING_BLANK_GW, "blank gameweek: no fixture"))
     if row["status"] not in ("a", "u"):
         items.append((WARNING_AVAILABILITY, f"availability [{row['status']}]{news}"))
-    if bool(row.get("returner", False)) and row["status"] != "u":
+    if bool(row.get("returner", False)) and row["status"] == "a":
         items.append((WARNING_RETURNER,
                       "returner — regular starter back from a 0-minute GW; the model "
                       "underrates his start chance (fit returners start ~0.69 vs ~0.45 "

@@ -864,10 +864,25 @@ def test_a_returner_is_never_the_drop_pick(tmp_path):
     assert result["returners_protected"] == ["Weak"]
     # the drop pick falls to the next DEF in order
     assert [c["web_name"] for c in result["drop_candidates"]] == ["Solid", "Departed"]
+    # returners are computed for target_gw (replay's deadline), not the bootstrap's
+    # next event: this bootstrap has none, so without target_gw nobody is marked
+    untargeted = _drop_world(tmp_path, departed_status="a", season_panel=_panel(RETURNER_PANEL))
+    assert untargeted["returners_protected"] == []
     # without the panel he is the drop again (nothing marks him)
     plain = _drop_world(tmp_path, departed_status="a", target_gw=8)
     assert {r["drop"] for r in plain["recommendations"]} == {"Weak"}
     assert plain["returners_protected"] == []
+
+
+def test_an_injured_returner_is_not_protected(tmp_path):
+    """Review regression: the audit evidence is for fit returners; an injured
+    one must stay droppable and is flagged by his availability, not as a returner."""
+    world = _drop_world(tmp_path, departed_status="a", season_panel=_panel(RETURNER_PANEL),
+                        target_gw=8)
+    players = world["players"]
+    assert bool(players.loc[players["web_name"] == "Weak", "returner"].iloc[0])
+    injured = wv.mark_returners(players.assign(status="i"), _panel(RETURNER_PANEL), 8)
+    assert not injured["returner"].any()
 
 
 def test_a_departed_returner_is_still_dropped(tmp_path):
@@ -914,15 +929,43 @@ def test_swap_that_never_reaches_the_xi_is_churn_and_demoted():
             {"add_element": 102, "drop_element": bench_def, "label": "hold"},      # long-term call
             {"add_element": 101, "drop_element": bench_def, "label": "stream"}]    # +3 over 3 GWs
     out = wv.label_churn(recs, players, squad, "next3")
+    # upgrades/streams first, then churn, then the holds next3 already put last
     assert [(r["add_element"], r["label"], r["xi_gain_per_gw"]) for r in out] == [
-        (102, "hold", 0.0), (101, "stream", 1.0), (100, "churn", 0.0)]
+        (101, "stream", 1.0), (100, "churn", 0.0), (102, "hold", 0.0)]
 
 
-def test_churn_threshold_uses_the_next_gw_under_next1():
+def test_churn_threshold_uses_the_next_gw_under_next1_unrounded():
+    """Review regression: best_xi rounds its total to 0.1, so a 0.96/GW swap
+    read as 1.0 and escaped the churn label."""
     squad, players = _churn_world()
     out = wv.label_churn([{"add_element": 101, "drop_element": 7, "label": "upgrade"}],
                          players, squad, "next1")
-    assert out[0]["xi_gain_per_gw"] == pytest.approx(1.0, abs=0.05)   # 3.0 - 2.0 per GW
+    assert out[0]["xi_gain_per_gw"] == pytest.approx(1.0) and out[0]["label"] == "upgrade"
+    players.loc[players["element"] == 101, "xp_next"] = 2.96          # 0.96 over a 2.0 starter
+    out = wv.label_churn([{"add_element": 101, "drop_element": 7, "label": "upgrade"}],
+                         players, squad, "next1")
+    assert out[0]["xi_gain_per_gw"] == 0.96 and out[0]["label"] == "churn"
+
+
+def test_ros_ranking_reports_xi_gain_but_never_relabels():
+    squad, players = _churn_world()
+    out = wv.label_churn([{"add_element": 100, "drop_element": 7, "label": "upgrade"}],
+                         players, squad, "ros")
+    assert out[0]["label"] == "upgrade" and out[0]["xi_gain_per_gw"] == 0.0
+
+
+def test_capped_backfill_never_jumps_ahead_of_churn():
+    """Review regression: diversify backfills capped recs after everything it
+    picked, so churn landed ahead of a capped upgrade."""
+    def rec(add, drop, label):
+        return {"add_element": add, "drop_element": drop, "label": label}
+    ranked = [rec(1, 9, "upgrade"), rec(2, 9, "upgrade"), rec(3, 8, "churn"),
+              rec(4, 8, "churn")]
+    out = wv.diversify_groups(ranked, 4, "next3")
+    assert [r["add_element"] for r in out] == [1, 2, 3, 4]
+    capped = [rec(i, 9, "upgrade") for i in range(1, 5)] + [rec(5, 8, "churn")]
+    out = wv.diversify_groups(capped, 5, "next3")       # 4th upgrade is past the cap of 3
+    assert [r["add_element"] for r in out] == [1, 2, 3, 4, 5]
 
 
 def test_heuristic_ranking_no_longer_leads_with_a_benched_club_mover(tmp_path):

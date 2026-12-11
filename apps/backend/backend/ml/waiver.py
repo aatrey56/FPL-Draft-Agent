@@ -1441,30 +1441,39 @@ def unprojected_squad(squad: pd.DataFrame, rank_by: str = "next1") -> list[dict[
 
 def mark_returners(players: pd.DataFrame, season_panel: pd.DataFrame | None,
                    gw: int | None) -> pd.DataFrame:
-    """Add a boolean ``returner`` column (``roles`` cohort for GW ``gw``).
+    """Add a boolean ``returner`` column: a *fit* returner for GW ``gw``.
 
-    A departed player (status "u") is never a returner. All False without a
-    season panel or a gameweek.
+    The ``roles`` cohort, restricted to status "a": the audit evidence (start
+    rate 0.69 vs 0.45 predicted) is for returners named in the matchday squad.
+    An injured or doubtful returner is not protected — his availability flag
+    is the headline. All False without a season panel or a gameweek.
     """
     codes = roles.returner_codes(season_panel, gw)
     out = players.copy()
-    out["returner"] = out["code"].isin(codes) & (out["status"] != "u")
+    out["returner"] = out["code"].isin(codes) & (out["status"] == "a")
     return out
 
 
+def _xi_value(squad: pd.DataFrame, value_col: str) -> float:
+    """Unrounded ``value_col`` total of ``best_xi`` (its own total is rounded)."""
+    xi, _ = best_xi(squad, value_col)
+    return float(pd.to_numeric(xi[value_col], errors="coerce").fillna(0).sum())
+
+
 def xi_gain_per_gw(squad: pd.DataFrame, add: pd.Series, drop_element: int,
-                   value_col: str, gws: int) -> float:
+                   value_col: str, gws: int, before: float | None = None) -> float:
     """How much the swap raises the best XI's ``value_col``, per gameweek.
 
     The raw add-minus-drop gain overstates a swap whose drop never starts
     (a bench player for a bench player changes nothing on the pitch).
+    ``before`` is the current XI's value when the caller already has it.
     """
-    _, before = best_xi(squad, value_col)
+    if before is None:
+        before = _xi_value(squad, value_col)
     swapped = pd.concat([squad[squad["element"] != drop_element], add.to_frame().T],
                         ignore_index=True)
     swapped[value_col] = pd.to_numeric(swapped[value_col], errors="coerce")
-    _, after = best_xi(swapped, value_col)
-    return (after - before) / gws
+    return (_xi_value(swapped, value_col) - before) / gws
 
 
 def label_churn(recs: list[dict[str, Any]], players: pd.DataFrame, squad: pd.DataFrame,
@@ -1473,20 +1482,52 @@ def label_churn(recs: list[dict[str, Any]], players: pd.DataFrame, squad: pd.Dat
 
     The XI value is ``xp_next`` over 1 GW under ``next1``, else ``next3_xp``
     over ``NEXT_GWS``. An ``upgrade`` or ``stream`` worth less than
-    ``CHURN_XI_GAIN_PER_GW`` to the XI becomes ``churn`` and moves after every
-    other rec (stable, so order within each group is kept). A ``hold`` is a
-    long-term call and keeps its label.
+    ``CHURN_XI_GAIN_PER_GW`` to the XI becomes ``churn``. A ``hold`` is a
+    long-term call and keeps its label. Under ``ros`` nothing is relabelled
+    (the ranking is rest-of-season; a 3-GW XI test would contradict it) but
+    ``xi_gain_per_gw`` is still reported.
+
+    Returns the recs regrouped (stable within each group) by ``rank_group``:
+    churn moves after every other upgrade/stream; holds that the ranking
+    already put last stay last.
     """
     value_col, gws = ("xp_next", 1) if rank_by == "next1" else ("next3_xp", NEXT_GWS)
     squad = squad.assign(**{value_col: pd.to_numeric(squad[value_col], errors="coerce")})
+    before = _xi_value(squad, value_col)
     by_element = players.set_index("element", drop=False)
     for rec in recs:
         gain = xi_gain_per_gw(squad, by_element.loc[rec["add_element"]], rec["drop_element"],
-                              value_col, gws)
+                              value_col, gws, before)
         rec["xi_gain_per_gw"] = round(gain, 2)
-        if rec["label"] in ("upgrade", "stream") and gain < CHURN_XI_GAIN_PER_GW:
+        if (rank_by != "ros" and rec["label"] in ("upgrade", "stream")
+                and gain < CHURN_XI_GAIN_PER_GW):
             rec["label"] = "churn"
-    return sorted(recs, key=lambda r: r["label"] == "churn")
+    return sorted(recs, key=lambda r: rank_group(r, rank_by))
+
+
+def rank_group(rec: dict[str, Any], rank_by: str) -> int:
+    """Display group of a rec: 0 = upgrade/stream (and holds where the ranking
+    does not demote them), 1 = churn, 2 = holds under ``next1``/``next3``
+    (which ``ranked_recs`` already sorts last)."""
+    if rec["label"] == "churn":
+        return 1
+    if rec["label"] == "hold" and rank_by in ("next1", "next3"):
+        return 2
+    return 0
+
+
+def diversify_groups(recs: list[dict[str, Any]], top_n: int,
+                     rank_by: str) -> list[dict[str, Any]]:
+    """``diversify`` within each ``rank_group`` in turn, so a capped rec's
+    backfill never jumps a later group (churn stays after every other
+    upgrade/stream). Rank 1 is still ``recs[0]``."""
+    picked: list[dict[str, Any]] = []
+    for group in sorted({rank_group(r, rank_by) for r in recs}):
+        if len(picked) == top_n:
+            break
+        members = [r for r in recs if rank_group(r, rank_by) == group]
+        picked += diversify(members, top_n - len(picked))
+    return picked
 
 
 def plan(bootstrap: dict, element_status: dict, seasons: pd.DataFrame,
@@ -1520,7 +1561,8 @@ def plan(bootstrap: dict, element_status: dict, seasons: pd.DataFrame,
     replay harness passes its deadline's GW) are protected the same way
     (``mark_returners``), listed in ``returners_protected``, and flagged on
     recs as ``add_returner``. Every rec carries ``xi_gain_per_gw`` and small
-    swaps are labelled ``churn`` and demoted (``label_churn``).
+    swaps are labelled ``churn`` and demoted (``label_churn``,
+    ``diversify_groups``).
 
     Free agents are the element-status rows with no owner. Returns
     ``players``, ``squad`` (DataFrames), ``xi_next3_xp``, ``rank_by``,
@@ -1554,7 +1596,7 @@ def plan(bootstrap: dict, element_status: dict, seasons: pd.DataFrame,
     return {
         "players": players, "squad": squad, "xi_next3_xp": xi_total, "rank_by": rank_by,
         "recommendations": (ranked[:top_n] if rank_by == "legacy"
-                            else diversify(ranked, top_n)),
+                            else diversify_groups(ranked, top_n, rank_by)),
         "best_by_position": best_by_position(ranked),
         "drop_candidates": drop_candidates(squad, rank_by),
         "returners_protected": sorted(squad.loc[squad["returner"], "web_name"]),

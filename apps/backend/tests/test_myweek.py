@@ -124,9 +124,10 @@ def test_returner_warning_is_emitted_before_the_scoring_note():
                      "role_override": None, "gw_fixture_load": 1.0, "returner": True})
     assert [code for code, _ in mw.player_warning_items(row)] == [
         mw.WARNING_RETURNER, mw.WARNING_HEURISTIC_XP]
-    departed = row.copy()
-    departed["status"] = "u"
-    assert mw.WARNING_RETURNER not in [code for code, _ in mw.player_warning_items(departed)]
+    for status in ("u", "i", "d"):                   # only a fit returner is flagged
+        flagged = row.copy()
+        flagged["status"] = status
+        assert mw.WARNING_RETURNER not in [code for code, _ in mw.player_warning_items(flagged)]
     assert mw.player_warning_items(row.drop("returner"))[0][0] == mw.WARNING_HEURISTIC_XP
 
 
