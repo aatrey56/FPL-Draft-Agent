@@ -1435,9 +1435,10 @@ def unprojected_squad(squad: pd.DataFrame, rank_by: str = "next1") -> list[dict[
 def free_agent_pools(element_status: dict) -> tuple[set[int], set[int]]:
     """``(free, locked)`` element ids among the unowned element-status rows.
 
-    In draft, a player dropped (on waivers or as a free agent) is status
-    ``l`` with no owner: nobody can pick him up until the next waiver run,
-    so he is not a free agent now. Only ``a`` is claimable now. A row with
+    In draft, a player dropped since the waiver run (on waivers or as a free
+    agent), or newly added to the game, is status ``l`` with no owner: locked
+    until the GW deadline, so not a free agent now and claimable only on the
+    next waivers. Only ``a`` is claimable now. A row with
     no ``status`` (synthetic or pre-status data) counts as ``a``; any other
     unowned status is in neither pool.
     """

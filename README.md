@@ -119,12 +119,14 @@ preseason tool) still reads the flat 2026-27 projection directly.
   frozen pick: ROS-projected players only, by `ros_adj`. `drop_candidates`
   lists the top 3 per position in that order.
 - **Claimable free agents only**: the add pool is unowned players with
-  element-status `a`. A player dropped this week is unowned with status `l`
-  and cannot be picked up by anyone until the next waiver run, so he is never
-  in `recommendations` or `best_by_position`; his best swaps go to
-  `locked_targets` (top 5, `LOCKED_TARGETS_N`), as targets for the next
-  waivers. Before a waiver run the locks have usually cleared, so
-  `locked_targets` is normally empty then.
+  element-status `a`. An unowned player with status `l` is locked: he was
+  dropped in this week's waiver run or free agency, or was newly added to the
+  game. Nobody can pick him up as a free agent, so he never appears in
+  `recommendations` or `best_by_position`. His best swaps go to
+  `locked_targets` (top 5, `LOCKED_TARGETS_N`) instead, as targets for the
+  next waivers. Locks start at the waiver run and clear at the GW deadline
+  (2026-27 element-status history), so `locked_targets` is only populated
+  between the two.
 - **Diversified top N + `best_by_position`**: under the model scorer
   `recommendations` caps any one drop player at 3 recs (`MAX_RECS_PER_DROP`;
   recs past the cap only backfill, after the others, when the list would be
