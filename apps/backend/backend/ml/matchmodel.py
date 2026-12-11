@@ -96,6 +96,9 @@ MINUTES_FEATURES = [
     "startrate_l3", "startrate_l5", "startrate_std",
     "mins_l1", "mins_l3", "mins_l5", "mins_std",
     "games_std",
+    # Absence-aware role (matchfeatures.add_absence_features): a regular back
+    # from a 0-minute GW starts far more often than his trailing minutes say.
+    "mins_played_l5", "missed_l3", "returner",
 ]
 
 # Stage 2 — player form, shared across positions.

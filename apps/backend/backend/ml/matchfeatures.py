@@ -48,6 +48,19 @@ FORM_SOURCES = {
 
 KEY = ["code", "season"]
 
+# Absence features (``add_absence_features``): appearances averaged for
+# ``mins_played_l5``, the recent window counted by ``missed_l3``, and the
+# returner rule — ``RETURNER_PRIOR_MINUTES``+ per fixture averaged over the
+# rows 4..8 back (at least ``RETURNER_MIN_PRIOR`` of them non-blank) and a
+# 0 in the last ``SHORT_WINDOW`` non-blank rows. Same rule as ``roles``
+# (calibration M1), applied to rows instead of gameweek numbers.
+PLAYED_WINDOW = 5
+RETURNER_PRIOR_LAG = 4
+RETURNER_PRIOR_ROWS = 5
+RETURNER_MIN_PRIOR = 3
+RETURNER_PRIOR_MINUTES = 60.0
+ABSENCE_COLUMNS = ["mins_played_l5", "missed_l3", "returner"]
+
 # Team-level strength columns produced by ``team_form`` (goals per game).
 TEAM_FORM_COLUMNS = ["team_scored_pg", "team_conceded_pg"]
 
@@ -91,6 +104,55 @@ def add_player_form(panel: pd.DataFrame) -> pd.DataFrame:
     out["games_std"] = played_prior.groupby(
         [out["code"], out["season"]], sort=False
     ).transform(lambda s: s.expanding().sum())
+    return add_absence_features(out)
+
+
+def _per_fixture_minutes(frame: pd.DataFrame) -> pd.Series:
+    """Minutes per fixture; NaN for a blank gameweek (no fixture, nothing to miss)."""
+    fixtures = pd.to_numeric(frame["num_fixtures"], errors="coerce").astype(float)
+    minutes = pd.to_numeric(frame["minutes"], errors="coerce").astype(float)
+    return minutes / fixtures.where(fixtures > 0)
+
+
+def add_absence_features(out: pd.DataFrame) -> pd.DataFrame:
+    """Stage-1 features that separate "absent lately" from "lost his place".
+
+    Trailing minutes cannot tell a regular back from injury from a fringe
+    player: both have recent zeros. The 2026-12 audit found the model
+    predicting a 0.44 start chance for fit returners who started 0.68 of the
+    time. Without historical team sheets or injury flags (none exist for
+    2025-26), these use only minutes, so every season can train them:
+
+    * ``mins_played_l5`` — mean minutes over the player's last
+      ``PLAYED_WINDOW`` appearances (minutes > 0), skipping absences: his
+      role when he plays. 0 before his first appearance.
+    * ``missed_l3`` — how many of the last ``SHORT_WINDOW`` non-blank rows
+      he played 0 minutes in.
+    * ``returner`` — 1.0 when he averaged ``RETURNER_PRIOR_MINUTES``+ per
+      fixture over rows 4..8 back and has a 0 among the last
+      ``SHORT_WINDOW`` non-blank rows (the ``roles`` returner, by rows).
+
+    Rows are the player's own panel rows within a season, so a gap in his
+    rows (not yet registered) shifts the windows; a blank gameweek is a row
+    with NaN per-fixture minutes and is skipped by every window. Shifted by
+    one row, like all form, so a row never sees its own outcome.
+    """
+    grouped = out.groupby(KEY, sort=False)
+    by = [out["code"], out["season"]]
+    per_fixture = _per_fixture_minutes(out).groupby(by, sort=False).shift(1)
+    minutes_prior = grouped["minutes"].shift(1).astype(float)
+    appearances = minutes_prior.where(minutes_prior > 0)
+    out["mins_played_l5"] = appearances.groupby(by, sort=False).transform(
+        lambda s: s.dropna().rolling(PLAYED_WINDOW, min_periods=1).mean()
+        .reindex(s.index).ffill()).fillna(0.0)
+    zero = (per_fixture == 0).astype(float).where(per_fixture.notna())
+    out["missed_l3"] = zero.groupby(by, sort=False).transform(
+        lambda s: s.rolling(SHORT_WINDOW, min_periods=1).sum()).fillna(0.0)
+    established = per_fixture.groupby(by, sort=False).transform(
+        lambda s: s.shift(RETURNER_PRIOR_LAG - 1)
+        .rolling(RETURNER_PRIOR_ROWS, min_periods=RETURNER_MIN_PRIOR).mean())
+    out["returner"] = ((established >= RETURNER_PRIOR_MINUTES)
+                       & (out["missed_l3"] > 0)).astype(float)
     return out
 
 
@@ -104,7 +166,7 @@ def player_form_columns() -> list[str]:
     columns = []
     for stem in FORM_SOURCES.values():
         columns += [f"{stem}_l{SHORT_WINDOW}", f"{stem}_l{LONG_WINDOW}", f"{stem}_std"]
-    return [*columns, "pts_l1", "mins_l1", "pts_sd_std", "games_std"]
+    return [*columns, "pts_l1", "mins_l1", "pts_sd_std", "games_std", *ABSENCE_COLUMNS]
 
 
 def team_form(panel: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
