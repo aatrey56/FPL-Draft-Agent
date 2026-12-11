@@ -527,6 +527,8 @@ def test_every_cli_counts_a_played_out_gameweek(weekly_cli_root, weekly_cli_argv
     assert main(argv) == 0
     doc = json.loads(out.read_text())
     assert doc["xp_fallback"] is False and doc["scorer"] == "model", doc["xp_fallback_reason"]
+    # ...and says GW5's numbers are not official yet (bonus not confirmed)
+    assert doc["provisional_gws"] == [5] and "GW5 provisional" in doc["provisional_note"]
 
 
 def test_resolve_scorer_rejects_a_mid_gameweek_file_once_the_gameweek_finishes(tmp_path):

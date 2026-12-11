@@ -205,6 +205,29 @@ def test_malformed_live_json_is_not_finished_and_does_not_crash(tmp_path, caplog
     assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
 
 
+def test_provisional_until_fpl_confirms(tmp_path):
+    """A played-out GW is provisional until its bonus is confirmed (every
+    fixture ``finished``) or the bootstrap flags it; then the label clears."""
+    _write_season(tmp_path, True)
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, False)])
+    report = gameweeks.provisional_report(bootstrap, tmp_path / "gw")
+    assert report["provisional_gws"] == [2] and report["provisional_note"].startswith("GW2 provisional")
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, True)])         # bonus confirmed
+    assert gameweeks.provisional_report(bootstrap, tmp_path / "gw") == {
+        "provisional_gws": [], "provisional_note": None}
+    _write_gw2_fixtures(tmp_path, [(True, False)])
+    bootstrap["events"]["data"][1]["finished"] = True                    # bootstrap flag wins
+    assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
+
+
+def test_a_gameweek_still_in_play_is_not_provisional(tmp_path):
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True), (False, False)])
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
+
+
 def test_without_a_gw_root_only_the_bootstrap_flag_counts(tmp_path):
     _write_season(tmp_path, True)
     _write_gw2_fixtures(tmp_path, [(True, True)])

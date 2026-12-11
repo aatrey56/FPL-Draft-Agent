@@ -244,19 +244,62 @@ def finished_gameweeks(bootstrap: dict, gw_root: Path | None = None) -> set[int]
         return finished
     for event in events:
         gw = int(event["id"])
-        path = Path(gw_root) / str(gw) / "live.json"
-        if gw in finished or not path.exists():
+        if gw in finished:
             continue
-        try:
-            live = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            logger.warning("%s unreadable (%s); GW%d not counted as finished", path, error, gw)
-            continue
-        if isinstance(live, dict) and fixtures_all_played(live):
+        live = _read_live(Path(gw_root), gw)
+        if live is not None and fixtures_all_played(live):
             logger.info("GW%d: every fixture has ended (bootstrap not yet finished); "
                         "counted as finished", gw)
             finished.add(gw)
     return finished
+
+
+def _read_live(gw_root: Path, gw: int) -> dict | None:
+    """A GW's ``live.json`` as a dict; None when missing or unreadable (logged)."""
+    path = gw_root / str(gw) / "live.json"
+    if not path.exists():
+        return None
+    try:
+        live = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        logger.warning("%s unreadable (%s); GW%d not counted as finished", path, error, gw)
+        return None
+    return live if isinstance(live, dict) else None
+
+
+def provisional_gameweeks(bootstrap: dict, gw_root: Path) -> list[int]:
+    """GWs counted finished only provisionally: every match is over, but FPL has
+    not confirmed them yet (bootstrap event not ``finished`` and some fixture
+    still only ``finished_provisional``, i.e. bonus not added).
+
+    Their minutes are final, but points (bonus, late stat corrections) can
+    still change. Nothing has to be redone when they do: ``make fetch``
+    re-downloads the GW until bonus is confirmed and ``make derive`` rebuilds
+    the panel, so the numbers update on the next run.
+    """
+    confirmed = finished_gameweeks(bootstrap)
+    out = []
+    for gw in sorted(finished_gameweeks(bootstrap, gw_root) - confirmed):
+        live = _read_live(Path(gw_root), gw) or {}
+        fixtures = live.get("fixtures") or []
+        if not all(isinstance(f, dict) and f.get("finished") for f in fixtures):
+            out.append(gw)
+    return out
+
+
+def provisional_report(bootstrap: dict, gw_root: Path) -> dict:
+    """``{"provisional_gws": [...], "provisional_note": str | None}`` for an
+    artifact built on the panel, so its reader knows which GW's numbers are
+    not official yet."""
+    gws = provisional_gameweeks(bootstrap, gw_root)
+    note = None
+    if gws:
+        label = ", ".join(f"GW{gw}" for gw in gws)
+        note = (f"{label} provisional: the matches are over and minutes/form already "
+                "include them, but FPL has not confirmed bonus points or late stat "
+                "changes yet. Values update automatically on the next derive once it is "
+                "official.")
+    return {"provisional_gws": gws, "provisional_note": note}
 
 
 def ingest_local(

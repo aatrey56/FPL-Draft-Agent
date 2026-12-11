@@ -191,6 +191,8 @@ func TestTradeCheckServesAPanelThroughAPlayedOutGameweek(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc["panel_max_gw"] = 6
+	doc["provisional_gws"] = []int{6}
+	doc["provisional_note"] = "GW6 provisional"
 	writeFixture(t, pvPath, doc)
 	trade := TradeCheckArgs{Give: []string{"Beta"}, Get: []string{"Alpha"}}
 
@@ -202,8 +204,12 @@ func TestTradeCheckServesAPanelThroughAPlayedOutGameweek(t *testing.T) {
 		"elements": map[string]any{}, "fixtures": []map[string]any{
 			{"finished": true, "finished_provisional": true}, {"finished_provisional": true}}})
 	res, _, _ = evaluateTrade(cfg, trade, tradeNow)
-	if text := resultText(t, res); !strings.Contains(text, `"value_source": "model"`) {
+	text := resultText(t, res)
+	if !strings.Contains(text, `"value_source": "model"`) {
 		t.Fatalf("a played-out GW6 must make the panel through 6 fresh: %s", text)
+	}
+	if !strings.Contains(text, `"provisional_gws": [`) || !strings.Contains(text, "GW6 provisional") {
+		t.Fatalf("trade_check must say GW6 is provisional: %s", text)
 	}
 }
 

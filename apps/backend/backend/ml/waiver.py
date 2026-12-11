@@ -136,7 +136,7 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from backend.ml import jsonutil, paths
-from backend.ml.gameweeks import finished_gameweeks
+from backend.ml.gameweeks import finished_gameweeks, provisional_report
 
 logger = logging.getLogger(__name__)
 
@@ -1644,7 +1644,8 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or ml_dir / "waiver_plan.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(jsonutil.dumps_strict(
-        {**scorer_meta, **horizon_meta, "rank_by": result["rank_by"],
+        {**scorer_meta, **horizon_meta,
+         **provisional_report(bootstrap, raw_root / "gw"), "rank_by": result["rank_by"],
          "xi_next3_xp": xi_total, "recommendations": recs,
          "max_recs_per_drop": None if result["rank_by"] == "legacy" else MAX_RECS_PER_DROP,
          "best_by_position": result["best_by_position"],

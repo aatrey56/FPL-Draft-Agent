@@ -279,7 +279,11 @@ next deadline, waiting left every tool a whole GW behind. Bonus may still be
 missing at that point. Because `make fetch` keeps re-downloading the GW until
 bonus is confirmed (below) and derive rebuilds the panel from scratch, the
 bonus lands on a later run. The track record alone still waits for the
-bootstrap flag, since it never re-scores a recorded GW.
+bootstrap flag, since it never re-scores a recorded GW. Until FPL confirms
+such a GW (bonus added, or the bootstrap flag set), waiver_plan, my_week,
+player_values and trade_check list it in `provisional_gws` with a
+`provisional_note`. That tells the user the numbers are not official yet;
+the label clears itself on the next derive after FPL finalises the GW.
 
 `make fetch` skips settled gameweeks: a past GW whose bootstrap event is
 `finished` and whose cached `live.json` is a complete payload with every fixture

@@ -93,6 +93,8 @@ type playerValuesDoc struct {
 	Season                string           `json:"season"`
 	GW                    int              `json:"gw"`
 	PanelMaxGW            *int             `json:"panel_max_gw"`
+	ProvisionalGWs        []int            `json:"provisional_gws"`
+	ProvisionalNote       *string          `json:"provisional_note"`
 	GeneratedAt           string           `json:"generated_at"`
 	Scorer                string           `json:"scorer"`
 	XpFallback            bool             `json:"xp_fallback"`
@@ -337,6 +339,9 @@ func modelTradeCheck(doc *playerValuesDoc, args TradeCheckArgs) (*mcp.CallToolRe
 			"generated_at": doc.GeneratedAt, "scorer": doc.Scorer,
 			"horizon_fallback": doc.HorizonFallback, "horizon_fallback_reason": doc.HorizonFallbackReason,
 			"horizon_events": doc.HorizonEvents,
+			// GWs whose matches are over but FPL has not confirmed (bonus pending):
+			// the values include them and update on the next derive once official.
+			"provisional_gws": doc.ProvisionalGWs, "provisional_note": doc.ProvisionalNote,
 		},
 		"give":     give,
 		"get":      get,
