@@ -174,7 +174,7 @@ func main() {
 	// Availability history for the match model; never blocks the fetch, and
 	// --live (no disk writes) skips it.
 	if !*live {
-		if rel, err := snapshotPlayerStatus(st, bootstrapFetchedAt(st, now)); err != nil {
+		if rel, err := snapshotPlayerStatus(st); err != nil {
 			log.Printf("player status snapshot failed: %v", err)
 		} else if rel != "" {
 			log.Printf("archived player status: %s", rel)

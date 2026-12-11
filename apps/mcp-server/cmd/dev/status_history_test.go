@@ -4,6 +4,8 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,9 +26,14 @@ const (
 	elemBInj = `{"id":2,"code":20,"web_name":"B","status":"i","news":"Hamstring","news_added":"2026-12-11T09:20:00Z"}`
 )
 
+// snap stamps the cached bootstrap as downloaded at “at“ (its mtime, which
+// snapshotPlayerStatus reads) and takes a snapshot.
 func snap(t *testing.T, st *store.JSONStore, at time.Time) string {
 	t.Helper()
-	rel, err := snapshotPlayerStatus(st, at)
+	if err := os.Chtimes(st.Path("bootstrap/bootstrap-static.json"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := snapshotPlayerStatus(st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +81,7 @@ func TestStatusHistoryFullThenDeltasThenDailyFull(t *testing.T) {
 func TestStatusHistoryEdgeCases(t *testing.T) {
 	st := store.NewJSONStore(t.TempDir())
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-	if _, err := snapshotPlayerStatus(st, now); err == nil {
+	if _, err := snapshotPlayerStatus(st); err == nil {
 		t.Fatal("want an error without a bootstrap")
 	}
 	writeBootstrapElements(t, st, "")
@@ -104,11 +111,12 @@ func TestStatusHistoryEdgeCases(t *testing.T) {
 	if err := st.WriteRaw("bootstrap/bootstrap-static.json", []byte("{nope"), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := snapshotPlayerStatus(st, now.Add(time.Hour)); err == nil {
+	if _, err := snapshotPlayerStatus(st); err == nil {
 		t.Fatal("want an error on a malformed bootstrap")
 	}
-	if entries, _ := os.ReadDir(st.Path(statusHistoryDir)); len(entries) != 5 {
-		t.Fatalf("want 5 files, got %d", len(entries))
+	snapshots, _ := filepath.Glob(filepath.Join(st.Path(statusHistoryDir), "*.json"))
+	if len(snapshots) != 5 {
+		t.Fatalf("want 5 snapshot files, got %d", len(snapshots))
 	}
 }
 
@@ -133,5 +141,47 @@ func TestStatusHistorySameSecondRunsNeverOverwriteOrReorder(t *testing.T) {
 	// A file already holding the next stamp (a concurrent run) is never clobbered.
 	if err := writeExclusive(st.Path(statusHistoryDir+"/20261211T090002.json"), []byte("{}")); err == nil {
 		t.Fatal("writeExclusive must refuse a stamp that is already taken")
+	}
+}
+
+func TestStatusHistoryConcurrentFetchesWriteOnce(t *testing.T) {
+	// Codex review regression: overlapping fetches each diffed against the
+	// same stale history and published duplicate or stale files. Under the
+	// lock, the first writes the change and the rest see it committed.
+	st := store.NewJSONStore(t.TempDir())
+	t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	writeBootstrapElements(t, st, elemA+","+elemBFit)
+	snap(t, st, t0)
+	writeBootstrapElements(t, st, elemA+","+elemBInj)
+	if err := os.Chtimes(st.Path("bootstrap/bootstrap-static.json"), t0.Add(time.Minute), t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	written := make(chan string, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rel, err := snapshotPlayerStatus(st)
+			if err != nil {
+				t.Error(err)
+			}
+			if rel != "" {
+				written <- rel
+			}
+		}()
+	}
+	wg.Wait()
+	close(written)
+	var files []string
+	for rel := range written {
+		files = append(files, rel)
+	}
+	if len(files) != 1 || files[0] != statusHistoryDir+"/20261211T090100.json" {
+		t.Fatalf("want exactly one delta, got %v", files)
+	}
+	state, _, _, err := currentStatusState(st)
+	if err != nil || state[2].Status != "i" {
+		t.Fatalf("replayed state: %+v err=%v", state, err)
 	}
 }

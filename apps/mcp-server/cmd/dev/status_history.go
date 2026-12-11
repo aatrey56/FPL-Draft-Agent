@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aatrey56/FPL-Draft-Agent/apps/mcp-server/internal/store"
@@ -62,11 +64,22 @@ type statusSnapshot struct {
 }
 
 // snapshotPlayerStatus archives the cached bootstrap's per-player status
-// when it changed since the last file (see statusHistoryDir). fetched is when
-// the bootstrap was downloaded (bootstrapFetchedAt). Returns the file written
-// ("" when nothing changed or the bootstrap has no elements).
-func snapshotPlayerStatus(st *store.JSONStore, fetched time.Time) (string, error) {
-	raw, err := st.ReadRaw("bootstrap/bootstrap-static.json")
+// when it changed since the last file (see statusHistoryDir). Returns the file
+// written ("" when nothing changed or the bootstrap has no elements).
+//
+// The whole read-history / compare / write step runs under an exclusive
+// cross-process lock (historyLock): overlapping fetches (matchday loop,
+// autorefresh, a manual `make fetch`) then always diff against the committed
+// history, so a stale delta, a shared stamp or a reordered full snapshot
+// cannot happen. The snapshot is stamped with the bootstrap's own mtime, read
+// from the same open file as its contents (readBootstrap).
+func snapshotPlayerStatus(st *store.JSONStore) (string, error) {
+	unlock, err := historyLock(st)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	raw, fetched, err := readBootstrap(st)
 	if err != nil {
 		return "", err
 	}
@@ -158,14 +171,45 @@ func writeExclusive(path string, body []byte) error {
 	return os.Link(tmp.Name(), path)
 }
 
-// bootstrapFetchedAt is when the cached bootstrap was written (its mtime),
-// or fallback when it cannot be read.
-func bootstrapFetchedAt(st *store.JSONStore, fallback time.Time) time.Time {
-	info, err := os.Stat(st.Path("bootstrap/bootstrap-static.json"))
+// readBootstrap returns the cached bootstrap's contents and its mtime (when it
+// was downloaded), both from one open file: the fetcher replaces the file by
+// atomic rename, so the handle sees one version and its matching timestamp.
+func readBootstrap(st *store.JSONStore) ([]byte, time.Time, error) {
+	f, err := os.Open(st.Path("bootstrap/bootstrap-static.json"))
 	if err != nil {
-		return fallback
+		return nil, time.Time{}, err
 	}
-	return info.ModTime()
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return raw, info.ModTime(), nil
+}
+
+// historyLock takes an exclusive flock on status_history/.lock, blocking until
+// any other fetch's snapshot finishes; the returned func releases it.
+func historyLock(st *store.JSONStore) (func(), error) {
+	dir := st.Path(statusHistoryDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("status history lock: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
 }
 
 // currentStatusState replays the history: the latest readable full snapshot,

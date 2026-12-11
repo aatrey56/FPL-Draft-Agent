@@ -278,8 +278,9 @@ bootstrap only ever holds today's values. Each UTC day's first change writes
 bootstrap. Later changes that day write `<UTC second>.json` with only the
 players whose fields changed. A run with no change writes nothing, and
 `--live` never writes. Stamps are the bootstrap's download time and are
-unique and strictly increasing: files are created exclusively, so
-overlapping fetches cannot overwrite or reorder each other. The state at
+unique and strictly increasing. The whole read, compare and write step holds
+a cross-process lock (`status_history/.lock`), so overlapping fetches
+always diff against the committed history. The state at
 time T is the latest full file at or before T, with the deltas after it
 applied in stamp order. This is the
 training data that will let the match model learn availability.
