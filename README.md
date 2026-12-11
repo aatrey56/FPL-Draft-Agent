@@ -274,10 +274,14 @@ derive: ownership, then season panel && next-GW xP && 3-GW horizon (`-`-prefixed
 Every fetch also archives player availability (status, news, news_added,
 chance of playing) to `raw/<season>/bootstrap/status_history/`, because the
 bootstrap only ever holds today's values. Each UTC day's first change writes
-`<UTC minute>.full.json` with every player; later changes that day write
-`<UTC minute>.json` with only the players whose fields changed. A run with
-no change writes nothing. The state at time T is the latest full file at or
-before T with the deltas after it applied in name order. This is the
+`<UTC second>.full.json` with every player, and so does a player leaving the
+bootstrap. Later changes that day write `<UTC second>.json` with only the
+players whose fields changed. A run with no change writes nothing, and
+`--live` never writes. Stamps are the bootstrap's download time and are
+unique and strictly increasing: files are created exclusively, so
+overlapping fetches cannot overwrite or reorder each other. The state at
+time T is the latest full file at or before T, with the deltas after it
+applied in stamp order. This is the
 training data that will let the match model learn availability.
 
 `make fetch` skips settled gameweeks: a past GW whose bootstrap event is

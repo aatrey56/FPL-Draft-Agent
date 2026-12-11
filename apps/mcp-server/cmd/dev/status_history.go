@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -20,18 +22,26 @@ import (
 // returners (0.69 actual vs 0.45 predicted) because its training rows cannot
 // tell "injured" from "dropped".
 //
-// Layout, one file per change, named by UTC minute:
-//   - <YYYYMMDDTHHMM>.full.json — every element; written for the first change
-//     of each UTC day (and whenever no readable full snapshot exists), so a
-//     reader never replays more than a day of deltas;
-//   - <YYYYMMDDTHHMM>.json — only the elements whose status fields changed
+// Layout, one file per change, named by a UTC second stamp that is unique and
+// strictly increasing (a run whose stamp is not after the newest file's takes
+// that stamp + 1s, and files are created exclusively, so overlapping or
+// same-minute runs never overwrite or reorder each other):
+//   - <YYYYMMDDTHHMMSS>.full.json — every element; written for the first change
+//     of each UTC day, whenever no readable full snapshot exists, and when a
+//     player leaves the bootstrap, so a reader never replays more than a day
+//     of deltas;
+//   - <YYYYMMDDTHHMMSS>.json — only the elements whose status fields changed
 //     since the previous file.
 //
 // State at time T = the latest full snapshot at or before T, then every delta
-// after it up to T applied in name order (an element in a delta replaces it).
+// after it up to T applied in stamp order (an element in a delta replaces it).
 const statusHistoryDir = "bootstrap/status_history"
 
-const fullSuffix = ".full.json"
+const (
+	fullSuffix  = ".full.json"
+	stampLayout = "20060102T150405"
+	stampLen    = len(stampLayout)
+)
 
 // playerStatus is the availability slice of one bootstrap element.
 type playerStatus struct {
@@ -52,9 +62,10 @@ type statusSnapshot struct {
 }
 
 // snapshotPlayerStatus archives the cached bootstrap's per-player status
-// when it changed since the last file (see statusHistoryDir). Returns the
-// file written ("" when nothing changed or the bootstrap has no elements).
-func snapshotPlayerStatus(st *store.JSONStore, now time.Time) (string, error) {
+// when it changed since the last file (see statusHistoryDir). fetched is when
+// the bootstrap was downloaded (bootstrapFetchedAt). Returns the file written
+// ("" when nothing changed or the bootstrap has no elements).
+func snapshotPlayerStatus(st *store.JSONStore, fetched time.Time) (string, error) {
 	raw, err := st.ReadRaw("bootstrap/bootstrap-static.json")
 	if err != nil {
 		return "", err
@@ -70,11 +81,15 @@ func snapshotPlayerStatus(st *store.JSONStore, now time.Time) (string, error) {
 	}
 	sort.Slice(boot.Elements, func(i, j int) bool { return boot.Elements[i].ID < boot.Elements[j].ID })
 
-	state, lastFullDay, err := currentStatusState(st)
+	state, lastFullDay, lastStamp, err := currentStatusState(st)
 	if err != nil {
 		return "", err
 	}
-	stamp := now.UTC().Format("20060102T1504")
+	at := fetched.UTC().Truncate(time.Second)
+	if last, err := time.Parse(stampLayout, lastStamp); err == nil && !at.After(last) {
+		at = last.Add(time.Second) // keep stamps strictly increasing
+	}
+	stamp := at.Format(stampLayout)
 	removed := anyRemoved(state, boot.Elements) // a delta cannot delete an element
 	full := state == nil || lastFullDay != stamp[:8] || removed
 	changed := boot.Elements
@@ -91,39 +106,92 @@ func snapshotPlayerStatus(st *store.JSONStore, now time.Time) (string, error) {
 	} else if state != nil && !removed && !anyChanged(state, boot.Elements) {
 		return "", nil // a new day, but nothing changed: no need for a full file yet
 	}
-	name := stamp + ".json"
-	if full {
-		name = stamp + fullSuffix
-	}
-	body, err := json.Marshal(statusSnapshot{Fetched: now.UTC().Format(time.RFC3339), Full: full, Elements: changed})
+	body, err := json.Marshal(statusSnapshot{Fetched: fetched.UTC().Format(time.RFC3339), Full: full, Elements: changed})
 	if err != nil {
 		return "", err
 	}
-	rel := fmt.Sprintf("%s/%s", statusHistoryDir, name)
-	if err := st.WriteRaw(rel, body, false); err != nil {
-		return "", err
+	// Another run may have taken this stamp since we listed: move on a second.
+	for attempt := 0; attempt < 10; attempt++ {
+		name := at.Format(stampLayout) + ".json"
+		if full {
+			name = at.Format(stampLayout) + fullSuffix
+		}
+		rel := fmt.Sprintf("%s/%s", statusHistoryDir, name)
+		err := writeExclusive(st.Path(rel), body)
+		if err == nil {
+			return rel, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+		at = at.Add(time.Second)
 	}
-	return rel, nil
+	return "", fmt.Errorf("status history: no free stamp after %s", stamp)
+}
+
+// writeExclusive writes body to path atomically and only if no file with the
+// same stamp exists yet (either kind): a temp file hard-linked into place, so
+// a concurrent writer of the same name gets fs.ErrExist instead of clobbering.
+func writeExclusive(path string, body []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	stamp := filepath.Base(path)[:stampLen]
+	for _, sibling := range []string{stamp + ".json", stamp + fullSuffix} {
+		if _, err := os.Stat(filepath.Join(dir, sibling)); err == nil {
+			return fs.ErrExist
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".status-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(body); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Link(tmp.Name(), path)
+}
+
+// bootstrapFetchedAt is when the cached bootstrap was written (its mtime),
+// or fallback when it cannot be read.
+func bootstrapFetchedAt(st *store.JSONStore, fallback time.Time) time.Time {
+	info, err := os.Stat(st.Path("bootstrap/bootstrap-static.json"))
+	if err != nil {
+		return fallback
+	}
+	return info.ModTime()
 }
 
 // currentStatusState replays the history: the latest readable full snapshot,
 // then the deltas after it. Returns nil state when there is no readable full
-// snapshot, and the UTC day (YYYYMMDD) of the full snapshot used.
-func currentStatusState(st *store.JSONStore) (map[int]playerStatus, string, error) {
+// snapshot, the UTC day (YYYYMMDD) of the full snapshot used, and the newest
+// file's stamp ("" when there are none).
+func currentStatusState(st *store.JSONStore) (map[int]playerStatus, string, string, error) {
 	entries, err := os.ReadDir(st.Path(statusHistoryDir))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, "", nil
+		return nil, "", "", nil
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	var names []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && len(e.Name()) > stampLen {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names) // UTC minute stamps sort chronologically
+	// Stamps are unique, so ordering by stamp is chronological whatever the kind.
+	sort.Slice(names, func(i, j int) bool { return names[i][:stampLen] < names[j][:stampLen] })
+	lastStamp := ""
+	if len(names) > 0 {
+		lastStamp = names[len(names)-1][:stampLen]
+	}
 	for i := len(names) - 1; i >= 0; i-- {
 		if !strings.HasSuffix(names[i], fullSuffix) {
 			continue
@@ -137,15 +205,18 @@ func currentStatusState(st *store.JSONStore) (map[int]playerStatus, string, erro
 			state[e.ID] = e
 		}
 		for _, name := range names[i+1:] {
-			if delta, ok := readStatusFile(st, name); ok {
-				for _, e := range delta.Elements {
-					state[e.ID] = e
-				}
+			delta, ok := readStatusFile(st, name)
+			if !ok {
+				log.Printf("status history: skipping unreadable delta %s", name)
+				continue
+			}
+			for _, e := range delta.Elements {
+				state[e.ID] = e
 			}
 		}
-		return state, names[i][:8], nil
+		return state, names[i][:8], lastStamp, nil
 	}
-	return nil, "", nil
+	return nil, "", lastStamp, nil
 }
 
 func readStatusFile(st *store.JSONStore, name string) (statusSnapshot, bool) {

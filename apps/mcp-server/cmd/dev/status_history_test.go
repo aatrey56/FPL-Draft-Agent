@@ -38,21 +38,21 @@ func TestStatusHistoryFullThenDeltasThenDailyFull(t *testing.T) {
 	t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	writeBootstrapElements(t, st, elemBFit+","+elemA)
 
-	if got := snap(t, st, t0); got != statusHistoryDir+"/20261211T0900.full.json" {
+	if got := snap(t, st, t0); got != statusHistoryDir+"/20261211T090000.full.json" {
 		t.Fatalf("first file = %q", got)
 	}
 	if got := snap(t, st, t0.Add(15*time.Minute)); got != "" {
 		t.Fatalf("unchanged status wrote %q", got)
 	}
 	writeBootstrapElements(t, st, elemBInj+","+elemA)
-	if got := snap(t, st, t0.Add(30*time.Minute)); got != statusHistoryDir+"/20261211T0930.json" {
+	if got := snap(t, st, t0.Add(30*time.Minute)); got != statusHistoryDir+"/20261211T093000.json" {
 		t.Fatalf("delta = %q", got)
 	}
-	delta, ok := readStatusFile(st, "20261211T0930.json")
+	delta, ok := readStatusFile(st, "20261211T093000.json")
 	if !ok || delta.Full || len(delta.Elements) != 1 || delta.Elements[0].ID != 2 || delta.Elements[0].Status != "i" {
 		t.Fatalf("delta should hold only the changed player: %+v", delta)
 	}
-	state, day, err := currentStatusState(st)
+	state, day, _, err := currentStatusState(st)
 	if err != nil || day != "20261211" || state[2].Status != "i" || state[1].ChanceNext == nil || *state[1].ChanceNext != 75 {
 		t.Fatalf("replayed state wrong: day=%s err=%v state=%+v", day, err, state)
 	}
@@ -62,10 +62,10 @@ func TestStatusHistoryFullThenDeltasThenDailyFull(t *testing.T) {
 	}
 	// Next UTC day with a change: a full snapshot, sorted by id.
 	writeBootstrapElements(t, st, elemBFit+","+elemA)
-	if got := snap(t, st, t0.Add(25*time.Hour)); got != statusHistoryDir+"/20261212T1000.full.json" {
+	if got := snap(t, st, t0.Add(25*time.Hour)); got != statusHistoryDir+"/20261212T100000.full.json" {
 		t.Fatalf("daily full = %q", got)
 	}
-	full, _ := readStatusFile(st, "20261212T1000.full.json")
+	full, _ := readStatusFile(st, "20261212T100000.full.json")
 	if !full.Full || len(full.Elements) != 2 || full.Elements[0].ID != 1 {
 		t.Fatalf("full snapshot: %+v", full)
 	}
@@ -82,23 +82,23 @@ func TestStatusHistoryEdgeCases(t *testing.T) {
 		t.Fatalf("empty elements wrote %q", got)
 	}
 	// A corrupt full snapshot is ignored: the next run writes a fresh full one.
-	if err := st.WriteRaw(statusHistoryDir+"/20261211T0800.full.json", []byte("{truncated"), false); err != nil {
+	if err := st.WriteRaw(statusHistoryDir+"/20261211T080000.full.json", []byte("{truncated"), false); err != nil {
 		t.Fatal(err)
 	}
 	writeBootstrapElements(t, st, elemA)
-	if got := snap(t, st, now); got != statusHistoryDir+"/20261211T0900.full.json" {
+	if got := snap(t, st, now); got != statusHistoryDir+"/20261211T090000.full.json" {
 		t.Fatalf("after a corrupt full snapshot = %q", got)
 	}
 	// A player leaving the bootstrap forces a full snapshot (deltas cannot delete).
 	writeBootstrapElements(t, st, elemA+","+elemBFit)
 	snap(t, st, now.Add(time.Minute))
 	writeBootstrapElements(t, st, elemA)
-	if got := snap(t, st, now.Add(2*time.Minute)); got != statusHistoryDir+"/20261211T0902.full.json" {
+	if got := snap(t, st, now.Add(2*time.Minute)); got != statusHistoryDir+"/20261211T090200.full.json" {
 		t.Fatalf("removal = %q", got)
 	}
 	// One player leaves and another arrives in the same fetch: still a full snapshot.
 	writeBootstrapElements(t, st, elemBFit)
-	if got := snap(t, st, now.Add(3*time.Minute)); got != statusHistoryDir+"/20261211T0903.full.json" {
+	if got := snap(t, st, now.Add(3*time.Minute)); got != statusHistoryDir+"/20261211T090300.full.json" {
 		t.Fatalf("swap = %q", got)
 	}
 	if err := st.WriteRaw("bootstrap/bootstrap-static.json", []byte("{nope"), false); err != nil {
@@ -109,5 +109,29 @@ func TestStatusHistoryEdgeCases(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(st.Path(statusHistoryDir)); len(entries) != 5 {
 		t.Fatalf("want 5 files, got %d", len(entries))
+	}
+}
+
+func TestStatusHistorySameSecondRunsNeverOverwriteOrReorder(t *testing.T) {
+	// Review regression: minute-precision names let two runs in one minute
+	// overwrite a delta, and a full file sorted before an older same-minute delta.
+	st := store.NewJSONStore(t.TempDir())
+	t0 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	writeBootstrapElements(t, st, elemA+","+elemBFit)
+	snap(t, st, t0)
+	writeBootstrapElements(t, st, elemA+","+elemBInj)
+	first := snap(t, st, t0)                // same second as the full file
+	writeBootstrapElements(t, st, elemBFit) // A leaves, B fit again: a full file
+	second := snap(t, st, t0)
+	if first != statusHistoryDir+"/20261211T090001.json" || second != statusHistoryDir+"/20261211T090002.full.json" {
+		t.Fatalf("stamps not unique and increasing: %q, %q", first, second)
+	}
+	state, _, last, err := currentStatusState(st)
+	if err != nil || last != "20261211T090002" || len(state) != 1 || state[2].Status != "a" {
+		t.Fatalf("replay must end on the newest full file: last=%s state=%+v err=%v", last, state, err)
+	}
+	// A file already holding the next stamp (a concurrent run) is never clobbered.
+	if err := writeExclusive(st.Path(statusHistoryDir+"/20261211T090002.json"), []byte("{}")); err == nil {
+		t.Fatal("writeExclusive must refuse a stamp that is already taken")
 	}
 }
