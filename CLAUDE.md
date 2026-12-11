@@ -67,7 +67,10 @@ working here right now:
   file is missing or stale. Remaining work is listed in `docs/MODEL_ROADMAP.md`).
 - **Data layout:** flat `data/raw|derived/` = the 2025-26 archive (never
   overwrite); current seasons nest as `<root>/<season>/` (fetcher `--season`,
-  server `--default-season`, `ArchiveSeason` const in Go).
+  server `--default-season`, `ArchiveSeason` const in Go). Extra training
+  seasons 2022-23..2024-25 live in `data/derived/ml/player_gameweeks_hist.parquet`,
+  built by `make history` (`backend.ml.history_gw`) from the user's local
+  football-data repo (`~/Coding/Football/data/fpl_gw`, `FOOTBALL_DATA_ROOT`).
 - Cross-season joins use the **permanent `code` field**, never the per-season
   `id` (which is reassigned yearly).
 - **Never commit real league/entry ids or league/team/manager names** — they

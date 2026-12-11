@@ -528,3 +528,35 @@ the lowest-ROS teammate. Still n=4 deadlines: not evidence either way.
   demands one.
 - Every model change reports a walk-forward number against the baselines.
 - Every reported metric names its evaluation pool.
+
+## Training history 2022-23..2024-25 (`make history`)
+
+`backend.ml.history_gw` builds per-GW panels for 2022-23, 2023-24 and
+2024-25 from the user's football-data repo
+(`~/Coding/Football/data/fpl_gw/fpl_gameweeks.parquet`: official FPL
+per-fixture stats keyed by `code`, validated against FPL season totals). It
+writes `data/derived/ml/player_gameweeks_hist.parquet` beside the archive,
+and the xP builds in `make derive` / `make xp` add it to `--panel`. When the
+file is absent it is skipped with a warning.
+
+- One row per (code, gw). A double GW's two fixtures are summed, and its
+  opponent and venue are null.
+- `started` = `starts >= 1`. FPL published starts from 2022-23 GW16;
+  earlier GWs report 0 for everyone and are left out. Seasons before
+  2022-23 have no starts and are refused (`--allow-no-starts` overrides).
+- Team ids are season-local (team names sorted).
+- The labels are scored under each season's rules. Defensive-contribution
+  points only began in 2025-26.
+
+Replay of the served path, without vs with the history:
+
+| Eval | Outfield Brier | MAE GKP / DEF / MID / FWD | ranking ρ |
+|---|---|---|---|
+| 2026-27 GW7-14 | 0.0974 → 0.0973 | 0.83/1.42/1.20/1.27 → 0.74/1.36/1.16/1.25 | ±0.01 |
+| 2025-26 GW6-38 | 0.0907 → 0.0891 | 0.84/1.33/1.13/1.25 → 0.67/1.18/1.03/1.19 | GKP +0.014, others ±0.002 |
+
+The 2025-26 rows favour history more, because without it that season has
+no earlier season to train on. The 2026-27 rows are the like-for-like
+comparison. Fit returners are unchanged (0.46 vs 0.69): that gap needs
+availability data (status history, #228).
+

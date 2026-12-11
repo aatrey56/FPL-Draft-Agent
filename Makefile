@@ -7,8 +7,11 @@ DATA_DIR ?= ../../data
 RAW_SEASON := $(DATA_DIR)/raw/$(SEASON)
 DERIVED_SEASON := $(DATA_DIR)/derived/$(SEASON)
 GO_ROOTS := --raw-root ../../data/raw --derived-root ../../data/derived
+# Extra training seasons (2022-23..2024-25) built by `make history` from the local
+# football-data repo; matchmodel skips it with a warning when the file is absent.
+HIST_PANEL := "$(DATA_DIR)/derived/ml/player_gameweeks_hist.parquet"
 
-.PHONY: serve fetch fetch-all derive weekly matchday preflight backtest xp checklist-preview checklist-plan
+.PHONY: serve fetch fetch-all derive history weekly matchday preflight backtest xp checklist-preview checklist-plan
 
 ## serve: run the MCP server (Ctrl-C to stop; restart after every git pull)
 serve:
@@ -53,10 +56,10 @@ derive:
 		--out "$(DERIVED_SEASON)/ml/player_gameweeks.parquet" \
 		--gw-root "$(RAW_SEASON)/gw" --bootstrap "$(RAW_SEASON)/bootstrap/bootstrap-static.json" \
 		&& uv run python -m backend.ml.matchmodel --gw next --season $(SEASON) --out "$(DERIVED_SEASON)/ml" \
-		--panel "$(DATA_DIR)/derived/ml/player_gameweeks.parquet" "$(DERIVED_SEASON)/ml/player_gameweeks.parquet" \
+		--panel $(HIST_PANEL) "$(DATA_DIR)/derived/ml/player_gameweeks.parquet" "$(DERIVED_SEASON)/ml/player_gameweeks.parquet" \
 		--bootstrap "$(RAW_SEASON)/bootstrap/bootstrap-static.json" \
 		&& uv run python -m backend.ml.matchmodel --gw next --horizon --season $(SEASON) --out "$(DERIVED_SEASON)/ml" \
-		--panel "$(DATA_DIR)/derived/ml/player_gameweeks.parquet" "$(DERIVED_SEASON)/ml/player_gameweeks.parquet" \
+		--panel $(HIST_PANEL) "$(DATA_DIR)/derived/ml/player_gameweeks.parquet" "$(DERIVED_SEASON)/ml/player_gameweeks.parquet" \
 		--bootstrap "$(RAW_SEASON)/bootstrap/bootstrap-static.json"
 	-cd apps/backend && uv run python -m backend.ml.teamenv --season $(SEASON) --data-root "$(DATA_DIR)"
 	cd apps/backend && uv run python -m backend.ml.waiver --season $(SEASON) --scorer $(SCORER) --horizon $(HORIZON) --data-root "$(DATA_DIR)"
@@ -66,6 +69,14 @@ derive:
 
 ## weekly: the whole weekly loop (fetch + derive)
 weekly: fetch derive
+
+## history: build data/derived/ml/player_gameweeks_hist.parquet (2022-23..2024-25 per-GW panels)
+## from ~/Coding/Football/data/fpl_gw (override FOOTBALL_DATA_ROOT). One-off; re-run only if that
+## dataset changes. The match model trains on it beside the 2025-26 archive and the live season:
+## replay GW7-14 of 2026-27 cut xP MAE for every position (GKP 0.83->0.74, DEF 1.42->1.36,
+## MID 1.20->1.16, FWD 1.27->1.25) with ranking and Stage-1 Brier flat.
+history:
+	cd apps/backend && uv run python -m backend.ml.history_gw --data-root "$(DATA_DIR)"
 
 ## backtest: walk-forward evaluation of the match xP model vs the naive baselines
 backtest:
@@ -77,11 +88,11 @@ xp:
 	@test -n "$(GW)" || (echo "usage: make xp GW=2 [SEASON=2026-27]"; exit 1)
 	@test -n "$(SEASON)" || (echo "usage: make xp GW=2 [SEASON=2026-27]"; exit 1)
 	cd apps/backend && uv run python -m backend.ml.matchmodel \
-		--panel ../../data/derived/ml/player_gameweeks.parquet \
+		--panel ../../data/derived/ml/player_gameweeks_hist.parquet ../../data/derived/ml/player_gameweeks.parquet \
 		        ../../data/derived/$(SEASON)/ml/player_gameweeks.parquet \
 		--gw $(GW) --season $(SEASON) \
 		&& uv run python -m backend.ml.matchmodel \
-		--panel ../../data/derived/ml/player_gameweeks.parquet \
+		--panel ../../data/derived/ml/player_gameweeks_hist.parquet ../../data/derived/ml/player_gameweeks.parquet \
 		        ../../data/derived/$(SEASON)/ml/player_gameweeks.parquet \
 		--gw $(GW) --season $(SEASON) --horizon
 
