@@ -143,32 +143,89 @@ func lastFinishedEvent(cal bootstrapCalendar, gwRoot string) int {
 		if e.ID <= last {
 			continue
 		}
-		if e.Finished || (gwRoot != "" && fixturesAllPlayed(filepath.Join(gwRoot, strconv.Itoa(e.ID), "live.json"))) {
+		if e.Finished || (gwRoot != "" && fixturesAllPlayed(liveJSON(gwRoot, e.ID), scheduledFixtureIDs(cal, e.ID))) {
 			last = e.ID
 		}
 	}
 	return last
 }
 
-// fixturesAllPlayed reports whether a GW's live.json lists fixtures and every
-// one has ended (finished_provisional at the whistle, finished once bonus is
-// confirmed). A missing or unreadable file is false.
-func fixturesAllPlayed(path string) bool {
+// provisionalEvents are the events counted finished only because their
+// matches are over: not flagged finished by the bootstrap, every fixture
+// ended, but not every fixture confirmed (bonus pending). Python:
+// gameweeks.provisional_gameweeks.
+func provisionalEvents(cal bootstrapCalendar, gwRoot string) map[int]bool {
+	out := map[int]bool{}
+	if gwRoot == "" {
+		return out
+	}
+	for _, e := range cal.Events.Data {
+		if e.Finished {
+			continue
+		}
+		ended, confirmed := liveFixtureState(liveJSON(gwRoot, e.ID), scheduledFixtureIDs(cal, e.ID))
+		if ended && !confirmed {
+			out[e.ID] = true
+		}
+	}
+	return out
+}
+
+func liveJSON(gwRoot string, gw int) string {
+	return filepath.Join(gwRoot, strconv.Itoa(gw), "live.json")
+}
+
+// scheduledFixtureIDs are the fixture ids the bootstrap lists for gw (its
+// fixture map keeps current and upcoming events only); nil when not listed.
+func scheduledFixtureIDs(cal bootstrapCalendar, gw int) []int {
+	var ids []int
+	for _, f := range cal.Fixtures[strconv.Itoa(gw)] {
+		if f.ID != 0 {
+			ids = append(ids, f.ID)
+		}
+	}
+	return ids
+}
+
+// fixturesAllPlayed reports whether a GW's live.json lists every scheduled
+// fixture and every one has ended (finished_provisional at the whistle,
+// finished once bonus is confirmed). A missing, unreadable or wrongly typed
+// file, or one missing a scheduled fixture (a partial payload), is false.
+func fixturesAllPlayed(path string, scheduled []int) bool {
+	ended, _ := liveFixtureState(path, scheduled)
+	return ended
+}
+
+// liveFixtureState reads a GW's live.json: ended = every fixture over and every
+// scheduled one present; confirmed = additionally every fixture finished
+// (bonus added). Both false when the file is missing, unreadable or malformed
+// (encoding/json rejects a non-bool flag or a non-list fixtures field).
+func liveFixtureState(path string, scheduled []int) (ended, confirmed bool) {
 	var live struct {
 		Fixtures []struct {
+			ID                  int  `json:"id"`
 			Finished            bool `json:"finished"`
 			FinishedProvisional bool `json:"finished_provisional"`
 		} `json:"fixtures"`
 	}
 	if err := readJSONFile(path, &live); err != nil || len(live.Fixtures) == 0 {
-		return false
+		return false, false
 	}
+	present := map[int]bool{}
+	confirmed = true
 	for _, f := range live.Fixtures {
 		if !f.Finished && !f.FinishedProvisional {
-			return false
+			return false, false
+		}
+		confirmed = confirmed && f.Finished
+		present[f.ID] = true
+	}
+	for _, id := range scheduled {
+		if !present[id] {
+			return false, false
 		}
 	}
-	return true
+	return true, confirmed
 }
 
 // loadPlayerValues returns the model values for the season, or (nil, reason)
@@ -204,6 +261,14 @@ func loadPlayerValues(cfg ServerConfig, season string, now time.Time) (*playerVa
 	if *doc.PanelMaxGW != lastFinished {
 		return nil, fmt.Sprintf("player_values.json is stale: trained on a panel through GW%d, but the last finished GW is %d (panel not refreshed) — run make derive",
 			*doc.PanelMaxGW, lastFinished)
+	}
+	// Built while a GW was provisional and FPL has since confirmed it: same
+	// panel GW, but pre-bonus stats — stale until derive rebuilds it.
+	stillProvisional := provisionalEvents(cal, filepath.Join(cfg.rawDir(season), "gw"))
+	for _, gw := range doc.ProvisionalGWs {
+		if !stillProvisional[gw] {
+			return nil, fmt.Sprintf("player_values.json is stale: built on provisional GW%d stats that FPL has since confirmed — run make derive", gw)
+		}
 	}
 	if doc.XpFallback || doc.Scorer != "model" {
 		reason := "unknown"

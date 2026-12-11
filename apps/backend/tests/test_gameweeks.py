@@ -228,6 +228,29 @@ def test_a_gameweek_still_in_play_is_not_provisional(tmp_path):
     assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
 
 
+def test_a_partial_payload_missing_a_scheduled_fixture_never_counts(tmp_path):
+    """Codex regression: live.json holding only the finished fixture of two
+    must not declare the GW over while the bootstrap still schedules both."""
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True)])                    # fixture id 0 only
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    bootstrap["fixtures"] = {"2": [{"id": 0}, {"id": 1}]}
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, False)])     # ids 0 and 1, both over
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1, 2}
+
+
+@pytest.mark.parametrize("live", [{"fixtures": True}, {"fixtures": [{"finished_provisional": "true"}]},
+                                  {"fixtures": [{"finished_provisional": "false"}]}])
+def test_wrongly_typed_fixtures_are_not_finished_and_do_not_crash(tmp_path, live):
+    """Codex regression: non-list fixtures crashed; a string flag counted as true."""
+    _write_season(tmp_path, True)
+    (tmp_path / "gw/2/live.json").write_text(json.dumps(live))
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+    assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
+
+
 def test_without_a_gw_root_only_the_bootstrap_flag_counts(tmp_path):
     _write_season(tmp_path, True)
     _write_gw2_fixtures(tmp_path, [(True, True)])

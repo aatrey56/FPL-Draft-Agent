@@ -136,7 +136,7 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from backend.ml import jsonutil, paths
-from backend.ml.gameweeks import finished_gameweeks, provisional_report
+from backend.ml.gameweeks import finished_gameweeks, provisional_gameweeks, provisional_report
 
 logger = logging.getLogger(__name__)
 
@@ -327,7 +327,8 @@ def upcoming_fixtures(bootstrap: dict) -> dict:
 
 
 def read_gw_xp(path: Path, expected_gw: int | None, last_finished: int | None = None,
-               kind: str = "match xP") -> tuple[pd.DataFrame | None, str | None]:
+               kind: str = "match xP",
+               provisional_now: list[int] | None = None) -> tuple[pd.DataFrame | None, str | None]:
     """Read the match model's ``xp_gw{N}.parquet``: ``(frame, None)`` when it
     is usable for ``expected_gw``, else ``(None, reason)`` — the reason is
     written to the artifact so a fallback is never silent.
@@ -341,6 +342,12 @@ def read_gw_xp(path: Path, expected_gw: int | None, last_finished: int | None = 
     served from the deadline onward instead of being rejected until GW N-1
     finishes. ``kind`` names the file in the reason (the horizon file shares
     this rule: see ``read_horizon_xp``).
+
+    ``provisional_now`` (``gameweeks.provisional_gameweeks`` today; None skips
+    the check) catches a file trained on a provisional GW that FPL has since
+    confirmed: its panel GWs still match, but its stats predate the bonus, so
+    it is stale until rebuilt (``matchmodel.write_xp`` stamps the provisional
+    GWs it trained on; an unstamped file is not checked).
     """
     path = Path(path)
     if not path.exists():
@@ -362,6 +369,14 @@ def read_gw_xp(path: Path, expected_gw: int | None, last_finished: int | None = 
         return None, (f"{kind} file {path.name} was trained on a panel through gw "
                       f"{panel_gws}, but the last finished gw is {required} "
                       "(panel not refreshed; stale)")
+    if provisional_now is not None:
+        from backend.ml import matchmodel   # local import: matchmodel imports this module
+        confirmed_since = sorted(set(matchmodel.read_provisional_stamp(path))
+                                 - set(provisional_now))
+        if confirmed_since:
+            return None, (f"{kind} file {path.name} was trained on provisional gw "
+                          f"{confirmed_since} stats that FPL has since confirmed "
+                          "(rebuild it; stale)")
     return frame, None
 
 
@@ -405,6 +420,11 @@ _RANK_BY_HORIZON = {"1": "next1", "3": "next3", "ros": "ros"}
 HORIZON_XP_TOLERANCE = 1e-6
 
 
+def _provisional_now(bootstrap: dict, gw_root: Path | None) -> list[int] | None:
+    """Today's provisional GWs for the xP provenance check; None without a gw root."""
+    return None if gw_root is None else provisional_gameweeks(bootstrap, gw_root)
+
+
 def resolve_scorer(scorer: str, bootstrap: dict, ml_dir: Path,
                    gw_root: Path | None = None) -> tuple[pd.DataFrame | None, dict[str, Any]]:
     """The next-GW xP frame for the requested scorer, plus run metadata.
@@ -433,7 +453,7 @@ def resolve_scorer(scorer: str, bootstrap: dict, ml_dir: Path,
     else:
         last_finished = max(finished_gameweeks(bootstrap, gw_root), default=0)
         frame, reason = read_gw_xp(Path(ml_dir) / f"xp_gw{event}.parquet", event,
-                                   last_finished)
+                                   last_finished, provisional_now=_provisional_now(bootstrap, gw_root))
     if reason:
         logger.warning("%s — falling back to heuristic", reason)
         meta.update(scorer="heuristic", xp_fallback=True, xp_fallback_reason=reason)
@@ -441,7 +461,8 @@ def resolve_scorer(scorer: str, bootstrap: dict, ml_dir: Path,
 
 
 def read_horizon_xp(path: Path, expected_gw: int | None, last_finished: int | None,
-                    gw_xp: pd.DataFrame) -> tuple[pd.DataFrame | None, str | None]:
+                    gw_xp: pd.DataFrame, provisional_now: list[int] | None = None,
+                    ) -> tuple[pd.DataFrame | None, str | None]:
     """Read ``xp_horizon_gw{N}.parquet``: ``(frame, None)`` or ``(None, reason)``.
 
     The file passes the same freshness rule as ``xp_gw{N}`` (``read_gw_xp``:
@@ -451,7 +472,8 @@ def read_horizon_xp(path: Path, expected_gw: int | None, last_finished: int | No
     built from different inputs and the 3-GW values cannot be trusted next to
     the next-GW ones.
     """
-    frame, reason = read_gw_xp(path, expected_gw, last_finished, kind="horizon xP")
+    frame, reason = read_gw_xp(path, expected_gw, last_finished, kind="horizon xP",
+                               provisional_now=provisional_now)
     if reason:
         return None, reason
     required = {"code", "event", "xp", "xp_started", "xp_h1", "xp_h3", "fitted"}
@@ -494,7 +516,7 @@ def resolve_horizon(horizon: str, gw_xp: pd.DataFrame | None, bootstrap: dict,
     event = next_event(bootstrap)
     last_finished = max(finished_gameweeks(bootstrap, gw_root), default=0)
     frame, reason = read_horizon_xp(Path(ml_dir) / f"xp_horizon_gw{event}.parquet", event,
-                                    last_finished, gw_xp)
+                                    last_finished, gw_xp, _provisional_now(bootstrap, gw_root))
     if reason:
         logger.warning("%s — 3-GW values fall back to the heuristic", reason)
         meta.update(horizon_fallback=True, horizon_fallback_reason=reason)

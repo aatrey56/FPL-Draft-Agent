@@ -51,6 +51,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from backend.ml import gameweeks
 from backend.ml import matcheval as me
 from backend.ml.matchfeatures import build_match_frame, player_form_columns
 from backend.ml.projection import Ridge
@@ -1181,13 +1182,16 @@ def main(argv: list[str] | None = None) -> int:
         root / f"data/raw/{season}/bootstrap/bootstrap-static.json")
     bootstrap = json.loads(Path(bootstrap_path).read_text(encoding="utf-8"))
     gw = next_gameweek(bootstrap) if args.gw == "next" else int(args.gw)
+    # raw/<season>/bootstrap/bootstrap-static.json -> raw/<season>/gw
+    provisional = panel_provisional_gws(panel, season, bootstrap,
+                                        Path(bootstrap_path).parent.parent / "gw")
     alpha = args.alpha or dict(SELECTED_ALPHAS)
     ml_dir = root / f"data/derived/{season}/ml"
     if args.horizon:
         horizon = build_horizon_xp(panel, bootstrap, season, horizon_gameweeks(gw), alpha=alpha)
         out = _out_path(args.out, ml_dir / f"xp_horizon_gw{gw}.parquet")
         out.parent.mkdir(parents=True, exist_ok=True)
-        write_xp(horizon, out)
+        write_xp(horizon, out, provisional_gws=provisional)
         events = sorted(int(e) for e in horizon["event"].unique())
         logger.info("wrote %s (%d players, events %s)", out, horizon["code"].nunique(), events)
         print(horizon_table(horizon).head(20).round(2).to_string(index=False))
@@ -1195,7 +1199,7 @@ def main(argv: list[str] | None = None) -> int:
     scored = build_gw_xp(panel, bootstrap, gw, season, alpha=alpha)
     out = _out_path(args.out, ml_dir / f"xp_gw{gw}.parquet")
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_xp(scored, out)
+    write_xp(scored, out, provisional_gws=provisional)
     logger.info("wrote %s (%d players)", out, len(scored))
     print(scored.head(20)[
         ["code", "element_type", "opponents", "p_start", "xp", "xp_floor",
@@ -1204,21 +1208,44 @@ def main(argv: list[str] | None = None) -> int:
 
 
 GENERATED_AT_KEY = b"generated_at"
+PROVISIONAL_KEY = b"panel_provisional_gws"
 
 
-def write_xp(scored: pd.DataFrame, out: Path, generated_at: datetime | None = None) -> None:
+def write_xp(scored: pd.DataFrame, out: Path, generated_at: datetime | None = None,
+             provisional_gws: list[int] | None = None) -> None:
     """Write an xP parquet stamped with its UTC build time in the schema metadata.
 
     ``generated_at`` (default: now) is stored as an ISO-8601 string under
     ``GENERATED_AT_KEY`` so the track record can tell a pre-deadline forecast
     from a later rebuild without trusting the file's mtime (copies and syncs
-    reset it). Columns are unchanged.
+    reset it). ``provisional_gws`` — the panel GWs whose stats were still
+    provisional (``gameweeks.provisional_gameweeks``) — goes under
+    ``PROVISIONAL_KEY`` as a JSON list, so readers can reject the file once
+    FPL confirms them (``waiver.read_gw_xp``). Columns are unchanged.
     """
     stamp = (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     table = pa.Table.from_pandas(scored, preserve_index=False)
     metadata = dict(table.schema.metadata or {})
     metadata[GENERATED_AT_KEY] = stamp.isoformat().encode("utf-8")
+    metadata[PROVISIONAL_KEY] = json.dumps(sorted(provisional_gws or [])).encode("utf-8")
     pq.write_table(table.replace_schema_metadata(metadata), out)
+
+
+def read_provisional_stamp(path: Path) -> list[int]:
+    """The provisional GWs an xP file was trained on; [] when unstamped or unreadable."""
+    try:
+        raw = (pq.read_schema(path).metadata or {}).get(PROVISIONAL_KEY)
+        gws = json.loads(raw.decode("utf-8")) if raw else []
+    except (OSError, ValueError):
+        return []
+    return [int(gw) for gw in gws] if isinstance(gws, list) else []
+
+
+def panel_provisional_gws(panel: pd.DataFrame, season: str, bootstrap: dict,
+                          gw_root: Path) -> list[int]:
+    """Provisional GWs (``gameweeks.provisional_gameweeks``) the season's panel holds."""
+    held = set(panel.loc[panel["season"] == season, "gw"].astype(int))
+    return [gw for gw in gameweeks.provisional_gameweeks(bootstrap, gw_root) if gw in held]
 
 
 if __name__ == "__main__":

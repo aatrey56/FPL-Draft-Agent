@@ -211,6 +211,15 @@ func TestTradeCheckServesAPanelThroughAPlayedOutGameweek(t *testing.T) {
 	if !strings.Contains(text, `"provisional_gws": [`) || !strings.Contains(text, "GW6 provisional") {
 		t.Fatalf("trade_check must say GW6 is provisional: %s", text)
 	}
+	// Codex regression: once FPL confirms GW6 (bonus in), values built on its
+	// provisional stats are stale even though panel_max_gw still matches.
+	writeFixture(t, filepath.Join(cfg.RawRoot, "2026-27/gw/6/live.json"), map[string]any{
+		"elements": map[string]any{}, "fixtures": []map[string]any{
+			{"finished": true, "finished_provisional": true}, {"finished": true, "finished_provisional": true}}})
+	res, _, _ = evaluateTrade(cfg, trade, tradeNow)
+	if text := resultText(t, res); !strings.Contains(text, "built on provisional GW6 stats that FPL has since confirmed") {
+		t.Fatalf("confirmed GW6 must make provisional values stale: %s", text)
+	}
 }
 
 func TestLastFinishedEvent(t *testing.T) {
@@ -242,6 +251,28 @@ func TestLastFinishedEventCountsAPlayedOutGameweek(t *testing.T) {
 	if got := lastFinishedEvent(cal, ""); got != 3 {
 		t.Fatalf("without a gw root only the bootstrap flag counts: got %d, want 3", got)
 	}
+	// Codex regression: a partial payload missing a scheduled fixture is not over.
+	cal.Fixtures = map[string][]struct {
+		ID          int    `json:"id"`
+		KickoffTime string `json:"kickoff_time"`
+	}{"4": {{ID: 41}, {ID: 42}}}
+	live(4, map[string]any{"id": 41, "finished": true})
+	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
+		t.Fatalf("partial payload: got %d, want 3", got)
+	}
+	live(4, map[string]any{"id": 41, "finished": true}, map[string]any{"id": 42, "finished_provisional": true})
+	if got := lastFinishedEvent(cal, gwRoot); got != 4 {
+		t.Fatalf("both scheduled fixtures over: got %d, want 4", got)
+	}
+	if p := provisionalEvents(cal, gwRoot); !p[4] || len(p) != 1 {
+		t.Fatalf("GW4 has a fixture without bonus: provisional = %v", p)
+	}
+	writeFixture(t, filepath.Join(gwRoot, "4", "live.json"), map[string]any{"fixtures": []map[string]any{
+		{"id": 41, "finished_provisional": "true"}, {"id": 42, "finished_provisional": true}}})
+	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
+		t.Fatalf("a string flag is malformed, not over: got %d", got)
+	}
+	cal.Fixtures = nil
 	live(4) // no fixtures listed: not over
 	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
 		t.Fatalf("empty fixtures: got %d, want 3", got)

@@ -46,6 +46,7 @@ type bootstrapCalendar struct {
 		Data    []deadlineEvent `json:"data"`
 	} `json:"events"`
 	Fixtures map[string][]struct {
+		ID          int    `json:"id"`
 		KickoffTime string `json:"kickoff_time"`
 	} `json:"fixtures"`
 }

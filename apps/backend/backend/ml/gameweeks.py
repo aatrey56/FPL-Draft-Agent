@@ -210,19 +210,45 @@ def build_dataframe(rows: list[dict]) -> pd.DataFrame:
     return frame
 
 
-def fixtures_all_played(live: dict) -> bool:
-    """True when ``live.json`` lists fixtures and every one has ended.
+def _live_fixtures(live: dict, scheduled: set[int] | None) -> list[dict] | None:
+    """The fixture dicts of a ``live.json``, or None when they cannot be trusted:
+    not a non-empty list of objects, or missing a fixture the bootstrap
+    schedules for that GW (a partial payload). Mirrors Go's ``fixturesAllPlayed``.
+    """
+    fixtures = live.get("fixtures")
+    if not isinstance(fixtures, list) or not fixtures \
+            or not all(isinstance(f, dict) for f in fixtures):
+        return None
+    if scheduled and not scheduled <= {f.get("id") for f in fixtures}:
+        return None
+    return fixtures
+
+
+def fixtures_all_played(live: dict, scheduled: set[int] | None = None) -> bool:
+    """True when ``live.json`` lists every fixture and every one has ended.
 
     ``finished_provisional`` is set at the final whistle; ``finished`` once
-    FPL confirms bonus. Minutes are final at the whistle, bonus points may
-    still be added: the fetcher re-downloads a GW until its bonus is
+    FPL confirms bonus. Only a JSON ``true`` counts (a string "false" is not
+    true). ``scheduled`` is the bootstrap's fixture ids for the GW when it
+    still lists them (``scheduled_fixture_ids``): a payload missing one is
+    partial and never counts. Minutes are final at the whistle, bonus points
+    may still be added: the fetcher re-downloads a GW until its bonus is
     confirmed and derive rebuilds the panel from scratch, so the panel picks
     the bonus up on a later run.
     """
-    fixtures = live.get("fixtures") or []
-    return bool(fixtures) and all(
-        isinstance(f, dict) and bool(f.get("finished_provisional") or f.get("finished"))
-        for f in fixtures)
+    fixtures = _live_fixtures(live, scheduled)
+    return fixtures is not None and all(
+        f.get("finished_provisional") is True or f.get("finished") is True for f in fixtures)
+
+
+def scheduled_fixture_ids(bootstrap: dict, gw: int) -> set[int] | None:
+    """Fixture ids the bootstrap's fixture map lists for ``gw`` (it keeps the
+    current and upcoming events only); None when it does not list the GW."""
+    fixtures = (bootstrap.get("fixtures") or {}).get(str(gw))
+    if not isinstance(fixtures, list) or not fixtures:
+        return None
+    ids = {f.get("id") for f in fixtures if isinstance(f, dict) and f.get("id") is not None}
+    return ids or None
 
 
 def finished_gameweeks(bootstrap: dict, gw_root: Path | None = None) -> set[int]:
@@ -247,7 +273,7 @@ def finished_gameweeks(bootstrap: dict, gw_root: Path | None = None) -> set[int]
         if gw in finished:
             continue
         live = _read_live(Path(gw_root), gw)
-        if live is not None and fixtures_all_played(live):
+        if live is not None and fixtures_all_played(live, scheduled_fixture_ids(bootstrap, gw)):
             logger.info("GW%d: every fixture has ended (bootstrap not yet finished); "
                         "counted as finished", gw)
             finished.add(gw)
@@ -280,9 +306,8 @@ def provisional_gameweeks(bootstrap: dict, gw_root: Path) -> list[int]:
     confirmed = finished_gameweeks(bootstrap)
     out = []
     for gw in sorted(finished_gameweeks(bootstrap, gw_root) - confirmed):
-        live = _read_live(Path(gw_root), gw) or {}
-        fixtures = live.get("fixtures") or []
-        if not all(isinstance(f, dict) and f.get("finished") for f in fixtures):
+        fixtures = _live_fixtures(_read_live(Path(gw_root), gw) or {}, None) or []
+        if not all(f.get("finished") is True for f in fixtures):
             out.append(gw)
     return out
 

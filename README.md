@@ -283,7 +283,13 @@ bootstrap flag, since it never re-scores a recorded GW. Until FPL confirms
 such a GW (bonus added, or the bootstrap flag set), waiver_plan, my_week,
 player_values and trade_check list it in `provisional_gws` with a
 `provisional_note`. That tells the user the numbers are not official yet;
-the label clears itself on the next derive after FPL finalises the GW.
+the label clears itself on the next derive after FPL finalises the GW. A GW
+only counts as played-out when its `live.json` lists every fixture the
+bootstrap schedules for it, so a partial payload never does. xP files are
+stamped with the provisional GWs they trained on, and `player_values.json`
+records them too. Once FPL confirms such a GW, waiver_plan, my_week,
+player_values and trade_check treat those files as stale and fall back
+loudly until derive rebuilds them, so pre-bonus values never pass as final.
 
 `make fetch` skips settled gameweeks: a past GW whose bootstrap event is
 `finished` and whose cached `live.json` is a complete payload with every fixture

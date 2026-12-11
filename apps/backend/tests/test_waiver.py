@@ -531,6 +531,22 @@ def test_every_cli_counts_a_played_out_gameweek(weekly_cli_root, weekly_cli_argv
     assert doc["provisional_gws"] == [5] and "GW5 provisional" in doc["provisional_note"]
 
 
+def test_xp_trained_on_provisional_stats_goes_stale_once_fpl_confirms(tmp_path):
+    """Codex regression: after FPL confirms GW5 the panel GW still matches, so a
+    file trained on GW5's pre-bonus stats passed while the warning cleared."""
+    from backend.ml import matchmodel
+    path = tmp_path / "xp_gw6.parquet"
+    matchmodel.write_xp(_gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=5), path,
+                        provisional_gws=[5])
+    assert wv.read_gw_xp(path, 6, 5, provisional_now=[5])[1] is None        # still provisional
+    frame, reason = wv.read_gw_xp(path, 6, 5, provisional_now=[])
+    assert frame is None and "provisional gw [5]" in reason and "confirmed" in reason
+    assert wv.read_gw_xp(path, 6, 5)[1] is None                             # check skipped
+    unstamped = tmp_path / "xp_old.parquet"
+    _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=5).to_parquet(unstamped)
+    assert wv.read_gw_xp(unstamped, 6, 5, provisional_now=[])[1] is None    # pre-stamp file
+
+
 def test_resolve_scorer_rejects_a_mid_gameweek_file_once_the_gameweek_finishes(tmp_path):
     """The file built mid-GW (panel through 4) goes stale when GW5 finishes."""
     _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=4).to_parquet(tmp_path / "xp_gw6.parquet")
