@@ -540,7 +540,9 @@ and the xP builds in `make derive` / `make xp` add it to `--panel`. When the
 file is absent it is skipped with a warning.
 
 - One row per (code, gw). A double GW's two fixtures are summed, and its
-  opponent and venue are null.
+  opponent and venue are null. A club's blank GW inside a player's span gets
+  a zero-fixture row, as in the native panel, so rolling form means the
+  same thing in both.
 - `started` = `starts >= 1`. FPL published starts from 2022-23 GW16;
   earlier GWs report 0 for everyone and are left out. Seasons before
   2022-23 have no starts and are refused (`--allow-no-starts` overrides).
@@ -552,8 +554,10 @@ Replay of the served path, without vs with the history:
 
 | Eval | Outfield Brier | MAE GKP / DEF / MID / FWD | ranking ρ |
 |---|---|---|---|
-| 2026-27 GW7-14 | 0.0974 → 0.0973 | 0.83/1.42/1.20/1.27 → 0.74/1.36/1.16/1.25 | ±0.01 |
-| 2025-26 GW6-38 | 0.0907 → 0.0891 | 0.84/1.33/1.13/1.25 → 0.67/1.18/1.03/1.19 | GKP +0.014, others ±0.002 |
+| 2026-27 GW7-14 | 0.0974 → 0.0977 | 0.83/1.42/1.20/1.27 → 0.75/1.35/1.16/1.25 | ±0.01 |
+| 2025-26 GW6-38* | 0.0907 → 0.0891 | 0.84/1.33/1.13/1.25 → 0.67/1.18/1.03/1.19 | GKP +0.014, others ±0.002 |
+
+\* Measured before blank-GW rows were backfilled. The 2026-27 row is with them.
 
 The 2025-26 rows favour history more, because without it that season has
 no earlier season to train on. The 2026-27 rows are the like-for-like

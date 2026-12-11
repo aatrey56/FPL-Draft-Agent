@@ -73,7 +73,7 @@ weekly: fetch derive
 ## history: build data/derived/ml/player_gameweeks_hist.parquet (2022-23..2024-25 per-GW panels)
 ## from ~/Coding/Football/data/fpl_gw (override FOOTBALL_DATA_ROOT). One-off; re-run only if that
 ## dataset changes. The match model trains on it beside the 2025-26 archive and the live season:
-## replay GW7-14 of 2026-27 cut xP MAE for every position (GKP 0.83->0.74, DEF 1.42->1.36,
+## replay GW7-14 of 2026-27 cut xP MAE for every position (GKP 0.83->0.75, DEF 1.42->1.35,
 ## MID 1.20->1.16, FWD 1.27->1.25) with ranking and Stage-1 Brier flat.
 history:
 	cd apps/backend && uv run python -m backend.ml.history_gw --data-root "$(DATA_DIR)"
