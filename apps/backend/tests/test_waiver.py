@@ -968,6 +968,27 @@ def test_capped_backfill_never_jumps_ahead_of_churn():
     assert [r["add_element"] for r in out] == [1, 2, 3, 4, 5]
 
 
+def test_per_drop_cap_counts_across_groups():
+    """Codex review regression: each group reset the cap, so one upgrade and
+    three churns dropping A filled the list ahead of a churn dropping B."""
+    def rec(add, drop, label):
+        return {"add_element": add, "drop_element": drop, "label": label}
+    ranked = [rec(1, "A", "upgrade"), rec(2, "A", "churn"), rec(3, "A", "churn"),
+              rec(4, "A", "churn"), rec(5, "B", "churn")]
+    out = wv.diversify_groups(ranked, 4, "next3")
+    assert [r["add_element"] for r in out] == [1, 2, 3, 5]
+
+
+def test_an_exact_one_point_gain_is_not_churn_despite_float_error(monkeypatch):
+    """Codex review regression: a 28.59 xP squad where a 3.10 DEF displaces a
+    2.10 MID gives 0.9999999999999964 — labelled churn while reporting 1.0."""
+    squad, players = _churn_world()
+    monkeypatch.setattr(wv, "xi_gain_per_gw", lambda *args, **kwargs: 0.9999999999999964)
+    out = wv.label_churn([{"add_element": 101, "drop_element": 7, "label": "upgrade"}],
+                         players, squad, "next1")
+    assert out[0]["label"] == "upgrade" and out[0]["xi_gain_per_gw"] == 1.0
+
+
 def test_heuristic_ranking_no_longer_leads_with_a_benched_club_mover(tmp_path):
     """Regression (the Senesi case): on the heuristic scorer a transferred
     player with a big projection and no minutes was the rank-1 add."""

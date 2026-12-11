@@ -169,6 +169,9 @@ BEST_BY_POSITION_N = 3
 # (``xi_gain_per_gw``) is labelled "churn": not worth a waiver priority or a
 # roster move. The 2026-12 claims audit graded most such swaps as noise.
 CHURN_XI_GAIN_PER_GW = 1.0
+# Float slack at that threshold: XI totals are sums of decimals, so an exact
+# 1.0 gain can come out as 0.9999999999999964 and must not read as churn.
+CHURN_TOLERANCE = 1e-9
 # What ``apply_role_overrides`` did with each role_overrides.json entry, in
 # the order the output JSON and CLI list them.
 OVERRIDE_REPORT_KEYS = ("overrides_applied", "overrides_unmatched", "overrides_expired",
@@ -1380,14 +1383,18 @@ def ranked_recs(players: pd.DataFrame, squad: pd.DataFrame,
 
 
 def diversify(recs: list[dict[str, Any]], top_n: int,
-              per_drop: int = MAX_RECS_PER_DROP) -> list[dict[str, Any]]:
+              per_drop: int = MAX_RECS_PER_DROP,
+              per_drop_count: dict[int, int] | None = None) -> list[dict[str, Any]]:
     """The first ``top_n`` of ranked ``recs`` with at most ``per_drop`` per
     drop player: a rec past its drop's cap is held back, and held recs only
     backfill (in rank order, after the capped picks) when fewer than
-    ``top_n`` recs would remain. Rank 1 is always ``recs[0]``."""
+    ``top_n`` recs would remain. Rank 1 is always ``recs[0]``.
+
+    ``per_drop_count`` carries the counts of recs already picked elsewhere
+    (``diversify_groups``) and is updated in place."""
     picked: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
-    per_drop_count: dict[int, int] = {}
+    per_drop_count = {} if per_drop_count is None else per_drop_count
     for rec in recs:
         if len(picked) == top_n:
             break
@@ -1397,7 +1404,10 @@ def diversify(recs: list[dict[str, Any]], top_n: int,
             per_drop_count[rec["drop_element"]] = count + 1
         else:
             held.append(rec)
-    return (picked + held)[:top_n]
+    out = (picked + held)[:top_n]
+    for rec in out[len(picked):]:                    # backfilled past the cap
+        per_drop_count[rec["drop_element"]] = per_drop_count.get(rec["drop_element"], 0) + 1
+    return out
 
 
 def recommend(players: pd.DataFrame, squad: pd.DataFrame,
@@ -1500,7 +1510,7 @@ def label_churn(recs: list[dict[str, Any]], players: pd.DataFrame, squad: pd.Dat
                               value_col, gws, before)
         rec["xi_gain_per_gw"] = round(gain, 2)
         if (rank_by != "ros" and rec["label"] in ("upgrade", "stream")
-                and gain < CHURN_XI_GAIN_PER_GW):
+                and gain < CHURN_XI_GAIN_PER_GW - CHURN_TOLERANCE):
             rec["label"] = "churn"
     return sorted(recs, key=lambda r: rank_group(r, rank_by))
 
@@ -1520,13 +1530,16 @@ def diversify_groups(recs: list[dict[str, Any]], top_n: int,
                      rank_by: str) -> list[dict[str, Any]]:
     """``diversify`` within each ``rank_group`` in turn, so a capped rec's
     backfill never jumps a later group (churn stays after every other
-    upgrade/stream). Rank 1 is still ``recs[0]``."""
+    upgrade/stream). The per-drop cap counts across groups, so a later group
+    prefers a different drop before backfilling an over-used one. Rank 1 is
+    still ``recs[0]``."""
     picked: list[dict[str, Any]] = []
+    counts: dict[int, int] = {}
     for group in sorted({rank_group(r, rank_by) for r in recs}):
         if len(picked) == top_n:
             break
         members = [r for r in recs if rank_group(r, rank_by) == group]
-        picked += diversify(members, top_n - len(picked))
+        picked += diversify(members, top_n - len(picked), per_drop_count=counts)
     return picked
 
 
