@@ -6,13 +6,18 @@ both halves:
 
 * **Archive.** ``waiver_plan.json`` and ``my_week.json`` carry the gameweek
   they plan for (``gw``). Each run copies them, byte for byte, to
-  ``data/derived/<season>/ml/archive/gw<N>/`` while GW N's deadline is still
-  in the future; after it the archive for N is frozen (the artifacts then plan
-  for N+1 anyway). The archived copy is therefore the last version served
-  before the lock. Waiver claims close earlier than the lineup deadline, so a
-  waiver_plan rebuilt between the two is what free-agent moves would have
-  used — the archive keeps that later version. An artifact without ``gw``
-  (built before the field existed) is not archived.
+  ``data/derived/<season>/ml/archive/gw<N>/`` until that artifact's freeze
+  time, after which the archive for N is never touched again:
+
+  - ``waiver_plan.json`` freezes at GW N's ``waivers_time``, when claims are
+    processed. A plan rebuilt after that sees the post-waiver roster (won
+    claims are already owned) and would grade free-agency leftovers instead
+    of the recommendations that were acted on.
+  - ``my_week.json`` freezes at GW N's ``deadline_time``, the lineup lock.
+
+  The archived copy is therefore the last version served before the decision
+  it informed. An artifact without ``gw`` (built before the field existed), or
+  whose GW has no freeze time in the bootstrap, is not archived.
 * **Grade.** For every archived gameweek whose outcome is in the season panel:
 
   - waiver_plan: each recommendation's realised gain, ``pts(add) - pts(drop)``
@@ -48,11 +53,12 @@ from typing import Any
 import pandas as pd
 
 from backend.ml import calibration, jsonutil, lineup, paths
-from backend.ml import waiver as wv
+from backend.ml import matchmodel as mm
 
 logger = logging.getLogger(__name__)
 
-ARTIFACTS = ("waiver_plan.json", "my_week.json")
+# Artifact -> the bootstrap event field at which its archive freezes.
+ARTIFACTS = {"waiver_plan.json": "waivers_time", "my_week.json": "deadline_time"}
 ARCHIVE_DIR = "archive"
 HORIZON_GWS = 3
 POSITIONS = ("GKP", "DEF", "MID", "FWD")
@@ -63,18 +69,27 @@ def archive_dir(ml_dir: Path, gw: int) -> Path:
     return ml_dir / ARCHIVE_DIR / f"gw{gw}"
 
 
+def freeze_times(bootstrap: dict, field: str) -> dict[int, datetime]:
+    """Gameweek -> the event's ``field`` time (UTC); unparseable ones left out."""
+    events = bootstrap.get("events") or []
+    if isinstance(events, dict):
+        events = events.get("data") or []
+    times = {int(e["id"]): mm._parse_deadline(e.get(field)) for e in events if "id" in e}
+    return {gw: when for gw, when in times.items() if when is not None}
+
+
 def archive_artifacts(ml_dir: Path, bootstrap: dict,
                       now: datetime | None = None) -> list[Path]:
-    """Copy each artifact to its gameweek's archive while that GW is still open.
+    """Copy each artifact to its gameweek's archive until its freeze time.
 
     Returns the archive paths written. Skips (with a log line) an artifact
-    that is missing, has no ``gw``, names a gameweek with no known deadline,
-    or whose deadline has passed.
+    that is missing, has no ``gw``, names a gameweek with no known freeze
+    time, or whose freeze time has passed (see the module docstring).
     """
     now = now or datetime.now(timezone.utc)
-    deadlines = wv.event_deadlines(bootstrap)
     written = []
-    for name in ARTIFACTS:
+    for name, field in ARTIFACTS.items():
+        deadlines = freeze_times(bootstrap, field)
         source = ml_dir / name
         if not source.exists():
             logger.info("%s not found; nothing to archive", name)
@@ -86,11 +101,11 @@ def archive_artifacts(ml_dir: Path, bootstrap: dict,
             continue
         deadline = deadlines.get(int(gw))
         if deadline is None:
-            logger.warning("%s plans GW%s, which has no deadline in the bootstrap; not archived",
-                           name, gw)
+            logger.warning("%s plans GW%s, which has no %s in the bootstrap; not archived",
+                           name, gw, field)
             continue
         if now >= deadline:
-            logger.info("%s: GW%s deadline %s has passed; archive frozen", name, gw,
+            logger.info("%s: GW%s %s %s has passed; archive frozen", name, gw, field,
                         deadline.isoformat())
             continue
         target = archive_dir(ml_dir, int(gw)) / name
@@ -110,10 +125,19 @@ def archived_gameweeks(ml_dir: Path) -> list[int]:
 
 
 def _read_archived(ml_dir: Path, gw: int, name: str) -> dict | None:
+    """An archived artifact, or None when missing or unreadable (logged)."""
     path = archive_dir(ml_dir, gw) / name
     if not path.exists():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        logger.warning("%s unreadable (%s); GW%d %s not graded", path, error, gw, name)
+        return None
+    if not isinstance(doc, dict):
+        logger.warning("%s is not a JSON object; GW%d %s not graded", path, gw, name)
+        return None
+    return doc
 
 
 class Points:
@@ -190,8 +214,12 @@ def grade_my_week(week: dict, gw: int, points: Points) -> dict[str, Any] | None:
             if player.get("element") is None:
                 logger.warning("GW%d my_week has rows without element ids; not graded", gw)
                 return None
+            scored = points.get(player["element"], gw)
+            if scored is None:
+                logger.warning("GW%d my_week: element %s is not in the bootstrap; scored 0",
+                               gw, player["element"])
             rows.append({"role": role, "position": player["position"],
-                         "points": points.get(player["element"], gw) or 0.0})
+                         "points": scored or 0.0})
     squad = pd.DataFrame(rows)
     xi = squad[squad["role"] == "xi"]
     bench = squad[squad["role"] == "bench"]

@@ -10,10 +10,14 @@ from backend.ml import calibration as cal
 from backend.ml import decision_eval as de
 
 SEASON = "2026-27"
-DEADLINES = {15: "2026-12-12T11:00:00Z", 16: "2026-12-19T11:00:00Z"}
-BOOTSTRAP = {"events": {"current": 14, "next": 15,
-                        "data": [{"id": gw, "deadline_time": t} for gw, t in DEADLINES.items()]}}
-BEFORE = datetime(2026, 12, 11, tzinfo=timezone.utc)
+# GW -> (waivers_time, deadline_time): waivers close a day before the lineup lock.
+DEADLINES = {15: ("2026-12-11T11:00:00Z", "2026-12-12T11:00:00Z"),
+             16: ("2026-12-18T11:00:00Z", "2026-12-19T11:00:00Z")}
+BOOTSTRAP = {"events": {"current": 14, "next": 15, "data": [
+    {"id": gw, "waivers_time": waivers, "deadline_time": lock}
+    for gw, (waivers, lock) in DEADLINES.items()]}}
+BEFORE = datetime(2026, 12, 10, tzinfo=timezone.utc)
+BETWEEN = datetime(2026, 12, 11, 18, tzinfo=timezone.utc)      # waivers run, lineup open
 AFTER = datetime(2026, 12, 13, tzinfo=timezone.utc)
 
 
@@ -39,6 +43,28 @@ def test_archive_is_frozen_after_the_deadline(tmp_path):
     assert de.archive_artifacts(tmp_path, BOOTSTRAP, now=AFTER) == []
     kept = json.loads((tmp_path / "archive/gw15/waiver_plan.json").read_text())
     assert kept["recommendations"] == ["early"]
+
+
+def test_waiver_plan_freezes_at_waivers_time_and_my_week_at_the_lineup_lock(tmp_path):
+    """Review regression: a waiver_plan rebuilt after the waiver run sees won
+    claims as already owned, so archiving it would grade the leftovers."""
+    _write(tmp_path, "waiver_plan.json", {"gw": 15, "v": 1})
+    _write(tmp_path, "my_week.json", {"gw": 15, "v": 1})
+    de.archive_artifacts(tmp_path, BOOTSTRAP, now=BEFORE)
+    _write(tmp_path, "waiver_plan.json", {"gw": 15, "v": 2})
+    _write(tmp_path, "my_week.json", {"gw": 15, "v": 2})
+    written = de.archive_artifacts(tmp_path, BOOTSTRAP, now=BETWEEN)
+    assert [p.name for p in written] == ["my_week.json"]
+    archived = {name: json.loads((tmp_path / "archive/gw15" / name).read_text())["v"]
+                for name in ("waiver_plan.json", "my_week.json")}
+    assert archived == {"waiver_plan.json": 1, "my_week.json": 2}
+
+
+def test_archive_follows_every_rebuild_while_open(tmp_path):
+    for version in (1, 2, 3):                         # the autopilot's 15-minute derives
+        _write(tmp_path, "waiver_plan.json", {"gw": 15, "v": version})
+        de.archive_artifacts(tmp_path, BOOTSTRAP, now=BEFORE)
+    assert json.loads((tmp_path / "archive/gw15/waiver_plan.json").read_text())["v"] == 3
 
 
 def test_archive_skips_missing_gw_unknown_deadline_and_absent_files(tmp_path, caplog):
@@ -113,6 +139,24 @@ def test_my_week_not_graded_when_unfinished_or_without_element_ids(caplog):
     assert de.grade_my_week({"xi": [{"element": 1001, "position": "GKP"}]}, 16, points) is None
     assert de.grade_my_week({"xi": [{"web_name": "X", "position": "GKP"}]}, 15, points) is None
     assert "without element ids" in caplog.text
+
+
+def test_unknown_element_scores_zero_with_a_warning(caplog):
+    points = _points({(1, 15): 3}, [15])
+    week = {"xi": [{"element": 1001, "position": "GKP"}, {"element": 4242, "position": "DEF"}]}
+    graded = de.grade_my_week(week, 15, points)
+    assert graded["xi_points"] == 3.0 and graded["best_xi_points"] is None
+    assert "element 4242 is not in the bootstrap" in caplog.text
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", "null"])
+def test_unreadable_archive_is_skipped_not_fatal(tmp_path, caplog, content):
+    archived = de.archive_dir(tmp_path, 15)
+    archived.mkdir(parents=True)
+    (archived / "waiver_plan.json").write_text(content)
+    result = de.grade(tmp_path, _points({(1, 15): 3}, [15]))
+    assert result["archived_gws"] == [15] and result["waiver"] == []
+    assert "not graded" in caplog.text
 
 
 def test_summary_of_nothing_is_empty_not_an_error():

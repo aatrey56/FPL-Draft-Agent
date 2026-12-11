@@ -255,7 +255,8 @@ are rendered as extra sections in `track_record.md`:
   outcome-free `xp_gw{N}.parquet` (gw column = N, `panel_max_gw` < N).
   Outfielders only.
   - **M1:** predicted start chance and xP against actual results, for three
-    cohorts. *returner*: averaged 60+ minutes in GW N-8..N-4 and had a 0 in
+    cohorts, using minutes per fixture (a double GW is halved, a blank GW is
+    left out). *returner*: averaged 60+ minutes in GW N-8..N-4 and had a 0 in
     N-3..N-1. *nailed*: 60+ minutes in each of N-3..N-1. *other*: everyone
     else. Each cohort is also reported for players named in the matchday
     squad (`gw/<N>/squads.json`).
@@ -266,12 +267,22 @@ are rendered as extra sections in `track_record.md`:
     against the realised p90 for each xP quintile.
   - On GW7-14 it reproduces the audit: in-squad returners were predicted to
     start 0.45 of the time and actually started 0.69; the blend weight was
-    0.1.
+    0.1. The MAE curve is flat between 0.0 and 0.1 (a 0.0005 difference), so
+    the result means the model's shrinkage is fine, not that history should
+    get 10% weight.
+  - Calibration counts a file written minutes after the deadline if it is
+    outcome-free; trackrecord replays such a week. The two reports can differ
+    on those weeks (GW7 and GW10 of 2026-27).
+  - Known limitation: the panel's `started` is FPL `starts == 1`, so a player
+    who started both games of a double GW reads as not started. That is an
+    upstream `gameweeks` issue, to be fixed separately.
 - `backend.ml.decision_eval` → `ml/archive/gw<N>/{waiver_plan,my_week}.json`
   and `ml/decision_eval.json`.
-  - **Archive:** both artifacts now carry `gw`. While GW N's deadline is
-    still open, they are copied byte for byte into the archive, and the copy
-    is frozen once the deadline passes.
+  - **Archive:** both artifacts now carry `gw`. They are copied byte for
+    byte into the archive on every run until a freeze time. `waiver_plan`
+    freezes at GW N's `waivers_time`, because a plan rebuilt after the waiver
+    run sees won claims as already owned. `my_week` freezes at
+    `deadline_time`, the lineup lock.
   - **Waiver grading:** each archived recommendation is graded on its
     realised `pts(add) - pts(drop)` for GW N and for GW N..N+2.
   - **my_week grading:** the archived XI is compared with the best legal XI

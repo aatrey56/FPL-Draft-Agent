@@ -12,14 +12,18 @@ season panel's realised minutes and points:
   minutes in each of N-3..N-1. ``other``: everyone else. Reported for all
   outfielders and for the ``in_squad`` subset — players named in the matchday
   squad (``gw/<N>/squads.json`` XI + bench), which removes the "still injured"
-  noise and isolates model error. The 2026-12 audit found fit returners start
-  ~0.68 of the time against ~0.44 predicted.
+  noise and isolates model error. Minutes are per fixture (a double GW is
+  halved) and blank GWs are left out of both windows. "Started" is FPL's
+  ``starts`` stat. The 2026-12 audit found fit returners start ~0.68 of the
+  time against ~0.44 predicted.
 * **M2 — points-per-start shrinkage.** Among player-GWs that started (60+
   minutes) with at least ``MIN_PRIOR_STARTS`` earlier 60+ minute games this
   season, from GW8 on: the model's ``xp_started`` against the player's own mean points per
   start, by Spearman and MAE, plus the blend weight on history that minimises
   MAE. A best weight near 0 means the model's shrinkage is right; near 1, the
-  model under-uses a player's own history.
+  model under-uses a player's own history. Here a "start" is 60+ minutes, not
+  FPL's ``starts`` stat. The MAE curve is flat near 0 (GW8-14: 2.4204 at 0.0
+  against 2.4199 at 0.1), so read 0.0 and 0.1 alike as "shrinkage is fine".
 * **M3 — ceiling calibration.** ``xp_ceiling`` is ``xp`` plus one trailing
   standard deviation scaled by ``p_start`` (``matchmodel._band``), not a
   calibrated quantile. Reported: the share of player-GWs that beat their
@@ -30,7 +34,9 @@ Which forecasts count: a file is used when its ``gw`` column is exactly N and
 its ``panel_max_gw`` is below N — trained only on gameweeks finished before N,
 so it carries no outcome of N. That is a leakage rule, not the track record's
 "written before the deadline" rule: a file the autopilot wrote a few minutes
-after the deadline is still an outcome-free forecast. Files without
+after the deadline is still an outcome-free forecast. ``trackrecord`` is
+stricter (written before the deadline, else replayed), so the two reports can
+differ on such a week (GW7 and GW10 of 2026-27). Files without
 ``panel_max_gw`` (built before it was stamped) are skipped with a warning.
 Goalkeepers are excluded from all three metrics (one starter per club; start
 chance is not the interesting error there).
@@ -145,32 +151,53 @@ def load_matchday_squads(gw_root: Path, id_to_code: dict[int, int]) -> dict[int,
 
 
 def season_outcomes(panel: pd.DataFrame, season: str) -> pd.DataFrame:
-    """The season's panel rows reduced to (code, gw, minutes, started, points).
+    """The season's panel rows as (code, gw, minutes, num_fixtures, started, points).
 
-    A player-GW missing from the panel is treated by callers as 0 minutes and
-    0 points (not registered, or no row for a blank).
+    The panel has one row per (code, season, gw) (``gameweeks.build_dataframe``
+    enforces it), with a double gameweek's stats summed. A player-GW missing
+    from the panel is treated by callers as 0 minutes and 0 points (not
+    registered). ``num_fixtures`` defaults to 1 for a panel without the column.
+
+    Known limitation: the panel's ``started`` is FPL ``starts == 1``, so a
+    player who started both games of a double gameweek reads as not started
+    (an upstream ``gameweeks`` issue that also affects training labels).
     """
     rows = panel[panel["season"] == season]
-    out = pd.DataFrame({
+    fixtures = rows["num_fixtures"] if "num_fixtures" in rows else pd.Series(1, index=rows.index)
+    return pd.DataFrame({
         "code": rows["code"].astype(int),
         "gw": rows["gw"].astype(int),
         "minutes": pd.to_numeric(rows["minutes"], errors="coerce").astype(float).fillna(0.0),
+        "num_fixtures": pd.to_numeric(fixtures, errors="coerce").astype(float).fillna(1.0),
         "started": rows["started"].astype("boolean").fillna(False).astype(bool),
         "points": pd.to_numeric(rows["total_points"], errors="coerce").astype(float).fillna(0.0),
-    })
-    # A double gameweek can carry one row per fixture: aggregate to the GW.
-    return out.groupby(["code", "gw"], as_index=False).agg(
-        minutes=("minutes", "sum"), started=("started", "any"), points=("points", "sum"))
+    }).reset_index(drop=True)
 
 
 def _minutes_matrix(outcomes: pd.DataFrame, last_gw: int) -> pd.DataFrame:
-    """code x gw (1..last_gw) minutes, 0 where the panel has no row."""
-    matrix = outcomes.set_index(["code", "gw"])["minutes"].unstack("gw", fill_value=0.0)
+    """code x gw (1..last_gw) minutes *per fixture*.
+
+    A double gameweek's minutes are halved so 180 minutes does not inflate the
+    established average; a blank gameweek (``num_fixtures`` 0) is NaN, because
+    a 0 there is the schedule, not the player; no panel row is 0.
+    """
+    per_fixture = outcomes["minutes"] / outcomes["num_fixtures"].where(outcomes["num_fixtures"] > 0)
+    matrix = (outcomes.assign(per_fixture=per_fixture)
+              .set_index(["code", "gw"])["per_fixture"].unstack("gw"))
+    present = outcomes.assign(one=1.0).set_index(["code", "gw"])["one"].unstack("gw")
+    matrix = matrix.where(present.notna(), 0.0)            # no row = 0, blank stays NaN
     return matrix.reindex(columns=range(1, last_gw + 1), fill_value=0.0)
 
 
-def _cohort(prior: np.ndarray, recent: np.ndarray) -> str:
-    """M1 cohort of one player from his established and recent minutes."""
+def _cohort(prior: np.ndarray, recent: np.ndarray) -> str | None:
+    """M1 cohort from established and recent per-fixture minutes (NaN = blank GW).
+
+    None when blanks leave fewer than ``MIN_PRIOR_GWS`` established gameweeks
+    or no recent one: the player cannot be classified.
+    """
+    prior, recent = prior[~np.isnan(prior)], recent[~np.isnan(recent)]
+    if len(prior) < MIN_PRIOR_GWS or len(recent) == 0:
+        return None
     if prior.mean() >= RETURNER_PRIOR_MINUTES and recent.min() == 0:
         return "returner"
     if recent.min() >= NAILED_MINUTES:
@@ -193,7 +220,8 @@ def returner_rows(forecasts: pd.DataFrame, outcomes: pd.DataFrame,
     """One row per scored outfield player-GW with its M1 cohort.
 
     Only gameweeks whose outcome is in ``outcomes`` (finished) and that have
-    at least ``MIN_PRIOR_GWS`` established gameweeks before them are scored.
+    at least ``MIN_PRIOR_GWS`` established gameweeks before them are scored;
+    a player whose windows are mostly blank gameweeks is skipped (``_cohort``).
     ``in_squad`` is NA when the gameweek has no squads file.
     """
     finished = set(outcomes["gw"].unique())
@@ -213,9 +241,12 @@ def returner_rows(forecasts: pd.DataFrame, outcomes: pd.DataFrame,
         history = minutes.loc[row.code] if row.code in minutes.index else None
         prior = np.array([history[g] if history is not None else 0.0 for g in prior_gws])
         recent = np.array([history[g] if history is not None else 0.0 for g in recent_gws])
+        cohort = _cohort(prior, recent)
+        if cohort is None:
+            continue
         squad = squads.get(row.gw)
         rows.append({
-            "gw": row.gw, "code": row.code, "cohort": _cohort(prior, recent),
+            "gw": row.gw, "code": row.code, "cohort": cohort,
             "p_start": float(row.p_start), "xp": float(row.xp),
             "started": bool(row.started), "points": float(row.points),
             "in_squad": pd.NA if squad is None else row.code in squad,

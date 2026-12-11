@@ -68,7 +68,7 @@ derive:
 	cd apps/backend && uv run python -m backend.ml.trackrecord --season $(SEASON) --data-root "$(DATA_DIR)"
 
 ## eval: calibration (M1 returner start rate, M2 points-per-start shrinkage, M3 ceiling) of every
-## served xp_gw<N>.parquet, then archive this GW's waiver_plan/my_week (while its deadline is open)
+## served xp_gw<N>.parquet, then archive this GW's waiver_plan (until waivers_time) and my_week (until deadline_time)
 ## and grade every archived GW in hindsight. Writes ml/calibration.json and ml/decision_eval.json,
 ## which trackrecord renders into track_record.md; derive runs the same steps.
 eval:

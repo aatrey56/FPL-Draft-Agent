@@ -85,6 +85,34 @@ def test_cohorts_returner_nailed_other_and_goalkeepers_excluded():
     assert table[("in_squad", "other")]["pred_start"] is None
 
 
+def _with_fixtures(panel: pd.DataFrame, fixtures: dict[tuple[int, int], int]) -> pd.DataFrame:
+    """Set ``num_fixtures`` per (code, gw); 1 everywhere else."""
+    panel = panel.assign(num_fixtures=1)
+    for (code, gw), count in fixtures.items():
+        panel.loc[(panel["code"] == code) & (panel["gw"] == gw), "num_fixtures"] = count
+    return panel
+
+
+def test_blank_gameweek_does_not_make_a_regular_a_returner():
+    """Review regression: a 0 in a blank GW is the schedule, not the player."""
+    panel = _with_fixtures(_panel({1: [90, 90, 90, 90, 90, 0, 90]}), {(1, 6): 0})
+    rows = cal.returner_rows(_forecast(7, [{"code": 1}]), cal.season_outcomes(panel, SEASON), {})
+    assert rows["cohort"].tolist() == ["nailed"]
+
+
+def test_double_gameweek_minutes_count_per_fixture():
+    # 180 in a DGW is 90 a game: GW1-3 average 30 per game, not the inflated 60 -> returner
+    panel = _with_fixtures(_panel({1: [0, 180, 0, 90, 90, 0, 90]}), {(1, 2): 2})
+    rows = cal.returner_rows(_forecast(7, [{"code": 1}]), cal.season_outcomes(panel, SEASON), {})
+    assert rows["cohort"].tolist() == ["other"]                 # established mean 30 < 60
+
+
+def test_mostly_blank_windows_leave_the_player_unclassified():
+    panel = _with_fixtures(_panel({1: [90] * 7}), {(1, 1): 0, (1, 2): 0})
+    rows = cal.returner_rows(_forecast(7, [{"code": 1}]), cal.season_outcomes(panel, SEASON), {})
+    assert rows.empty                                           # 1 established GW left
+
+
 def test_early_gameweeks_without_an_established_window_are_skipped():
     panel = _panel({1: [90] * 6})
     # GW6's established window is GW1-2: fewer than MIN_PRIOR_GWS.
@@ -173,9 +201,10 @@ def test_cli_writes_calibration_json_and_track_record_renders_it(tmp_path, capsy
     assert result["gws"] == [7] and result["squad_gws"] == []
     assert "## Calibration (M1-M3)" in capsys.readouterr().out
 
-    (ml_dir / "decision_eval.json").write_text("{not json")       # unreadable: left out
-    sections = tr.eval_sections(ml_dir)
-    assert len(sections) == 1 and sections[0][0] == "## Calibration (M1-M3)"
+    for broken in ("{not json", "null", "[]"):                  # unreadable: left out
+        (ml_dir / "decision_eval.json").write_text(broken)
+        sections = tr.eval_sections(ml_dir)
+        assert len(sections) == 1 and sections[0][0] == "## Calibration (M1-M3)"
     rendered = tr.render_markdown(pd.DataFrame(columns=tr.COLUMNS), SEASON, sections)
     assert "| all | returner | 1 |" in rendered
 
