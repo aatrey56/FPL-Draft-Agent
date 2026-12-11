@@ -109,6 +109,9 @@ def test_build_my_week_xi_bench_and_attention(tmp_path):
 
     assert len(week["xi"]) == 11 and len(week["bench"]) == 4
     assert week["xi_gw_xp"] > 0
+    # decision_eval grades the archived XI by element id, not by web_name
+    squad_ids = {p["element"] for p in week["xi"] + week["bench"]}
+    assert squad_ids == {e["id"] for e in elements}
     assert [p["web_name"] for p in week["unprojected_squad"]] == ["P114"]
     flagged = {p["web_name"] for p in week["attention"]}
     assert "P114" in flagged                          # unprojected needs a human call
