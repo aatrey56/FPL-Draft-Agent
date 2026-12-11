@@ -55,6 +55,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
 
+from backend.ml import calibration, decision_eval
 from backend.ml import matcheval as me
 from backend.ml import matchmodel as mm
 from backend.ml.matchfeatures import build_match_frame
@@ -349,8 +350,10 @@ def _fmt(value: float) -> str:
     return "—" if pd.isna(value) else f"{value:.3f}"
 
 
-def render_markdown(table: pd.DataFrame, season: str) -> str:
-    """The human view: per-GW model vs best baseline, then the season so far.
+def render_markdown(table: pd.DataFrame, season: str,
+                    extra_sections: list[list[str]] | None = None) -> str:
+    """The human view: per-GW model vs best baseline, then the season so far,
+    then any ``extra_sections`` (calibration, decision eval), each a list of lines.
 
     Deterministic (no timestamps), so an unchanged record renders identically.
     """
@@ -389,7 +392,29 @@ def render_markdown(table: pd.DataFrame, season: str) -> str:
                 f"| {row.position} | {row.gws} | {row.live} | {row.replay} | {_fmt(row.model)} "
                 f"| {row.baseline_name} | {_fmt(row.baseline)} | {_fmt(row.delta)} "
                 f"| {_fmt(row.brier)} |")
+    for section in extra_sections or []:
+        lines += ["", *section]
     return "\n".join(lines) + "\n"
+
+
+def eval_sections(ml_dir: Path) -> list[list[str]]:
+    """The calibration and decision-eval sections, from their JSON outputs when present.
+
+    ``calibration.json`` and ``decision_eval.json`` are written by
+    ``backend.ml.calibration`` and ``backend.ml.decision_eval``; a missing or
+    unreadable file just leaves its section out.
+    """
+    sections = []
+    for name, render in (("calibration.json", calibration.render_markdown),
+                         ("decision_eval.json", decision_eval.render_markdown)):
+        path = ml_dir / name
+        if not path.exists():
+            continue
+        try:
+            sections.append(render(json.loads(path.read_text(encoding="utf-8"))))
+        except (ValueError, KeyError, TypeError) as error:
+            logger.warning("%s unreadable (%s); its track-record section is left out", name, error)
+    return sections
 
 
 def run(panel: pd.DataFrame, season: str, ml_dir: Path, bootstrap: dict | None = None,
@@ -438,7 +463,7 @@ def run(panel: pd.DataFrame, season: str, ml_dir: Path, bootstrap: dict | None =
     write_record(table, csv_path)
     md_path = ml_dir / "track_record.md"
     md_tmp = md_path.with_suffix(".md.tmp")
-    md_tmp.write_text(render_markdown(table, season), encoding="utf-8")
+    md_tmp.write_text(render_markdown(table, season, eval_sections(ml_dir)), encoding="utf-8")
     md_tmp.replace(md_path)
     logger.info("wrote %s (%d rows) and %s", csv_path, len(table), md_path)
     return table

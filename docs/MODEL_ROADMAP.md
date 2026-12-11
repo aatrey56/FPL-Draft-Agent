@@ -242,6 +242,45 @@ served GW2 forecast scored GKP −0.021 and MID 0.188, where the GW2 replay
 scores 0.388 and 0.346. Replay flatters the model — the edge claimed in the
 live-season check has to be re-earned by live rows from GW6 on.
 
+## Calibration and decision eval — `make eval`
+
+The track record asks whether the model *ranks* well. A December 2026 audit
+of GW12-14 found that the add/drop and start/bench recommendations were right
+only 43% of the time, while the rankings looked fine. Two modules turn that
+one-off audit into numbers that are recomputed every week. `make eval` runs
+both, `make derive` runs them before `trackrecord`, and their JSON outputs
+are rendered as extra sections in `track_record.md`:
+
+- `backend.ml.calibration` → `ml/calibration.json`. It scores every
+  outcome-free `xp_gw{N}.parquet` (gw column = N, `panel_max_gw` < N).
+  Outfielders only.
+  - **M1:** predicted start chance and xP against actual results, for three
+    cohorts. *returner*: averaged 60+ minutes in GW N-8..N-4 and had a 0 in
+    N-3..N-1. *nailed*: 60+ minutes in each of N-3..N-1. *other*: everyone
+    else. Each cohort is also reported for players named in the matchday
+    squad (`gw/<N>/squads.json`).
+  - **M2:** `xp_started` against the player's own mean points per start,
+    from GW8 on with 4+ earlier starts. Reports the MAE-optimal blend weight
+    on history.
+  - **M3:** how often actual points beat `xp_ceiling`, plus the mean ceiling
+    against the realised p90 for each xP quintile.
+  - On GW7-14 it reproduces the audit: in-squad returners were predicted to
+    start 0.45 of the time and actually started 0.69; the blend weight was
+    0.1.
+- `backend.ml.decision_eval` → `ml/archive/gw<N>/{waiver_plan,my_week}.json`
+  and `ml/decision_eval.json`.
+  - **Archive:** both artifacts now carry `gw`. While GW N's deadline is
+    still open, they are copied byte for byte into the archive, and the copy
+    is frozen once the deadline passes.
+  - **Waiver grading:** each archived recommendation is graded on its
+    realised `pts(add) - pts(drop)` for GW N and for GW N..N+2.
+  - **my_week grading:** the archived XI is compared with the best legal XI
+    the same 15 players could have fielded in hindsight. It also reports the
+    share of starter-vs-bench calls at each position that held up.
+  - Grading uses raw points, with no auto-subs. It does the automated part
+    of the predictions-ledger grading. Archiving began with GW15, and no
+    earlier artifacts were kept.
+
 ## Phases
 
 ### Phase A — Match xP model  *(core built 2026-08-24)*

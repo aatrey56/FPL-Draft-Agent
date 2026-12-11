@@ -420,7 +420,7 @@ fpl-draft-mcp/
 │   │   └── <season>/        # 2026-27 onward: season-nested (fetcher --season flag)
 │   └── derived/             # same convention: flat = 2025-26, <season>/ = new seasons
 │       └── summary/         # league/standings/transactions summaries
-├── Makefile                 # all operations (serve/fetch/derive/weekly/tui/autopilot/update)
+├── Makefile                 # all operations (serve/fetch/derive/eval/weekly/tui/autopilot/update)
 ├── scripts/                 # autorefresh + deadline_tick + autopilot install/uninstall + preflight + notifications
 ├── CLAUDE.md
 └── README.md
@@ -438,7 +438,8 @@ Fetcher (Go, cmd/dev — the only component that hits live APIs:
   ▼
 Derive (Python, backend/ml/*)
   │  projections, player_history, ownership_events,
-  │  waiver_plan, my_week, player_values, team_env, xp_gw<N>, xp_horizon_gw<N>, track_record → data/derived[/<season>]/ml/
+  │  waiver_plan, my_week, player_values, team_env, xp_gw<N>, xp_horizon_gw<N>, track_record,
+  │  calibration, decision_eval, archive/gw<N>/ → data/derived[/<season>]/ml/
   ▼
 Go MCP Server (:8080)
   │  reads raw + derived (local JSON only)

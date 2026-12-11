@@ -198,6 +198,7 @@ def build_my_week(players: pd.DataFrame, element_status: dict,
                                                            ascending=[True, False])
         for _, p in order.iterrows():
             out.append({
+                "element": int(p["element"]),
                 "web_name": p["web_name"], "position": p["position"],
                 "team": p["team"],
                 "gw_xp": None if pd.isna(p["gw_xp"]) else float(p["gw_xp"]),

@@ -8,7 +8,7 @@ RAW_SEASON := $(DATA_DIR)/raw/$(SEASON)
 DERIVED_SEASON := $(DATA_DIR)/derived/$(SEASON)
 GO_ROOTS := --raw-root ../../data/raw --derived-root ../../data/derived
 
-.PHONY: serve fetch fetch-all derive weekly matchday preflight backtest xp checklist-preview checklist-plan
+.PHONY: serve fetch fetch-all derive eval weekly matchday preflight backtest xp checklist-preview checklist-plan
 
 ## serve: run the MCP server (Ctrl-C to stop; restart after every git pull)
 serve:
@@ -26,7 +26,8 @@ fetch:
 fetch-all:
 	cd apps/mcp-server && go run ./cmd/dev --season $(SEASON) $(GO_ROOTS) --refresh-now --refetch-all
 
-## derive: rebuild the weekly artifacts for SEASON (ownership -> panel && next-GW xP && 3-GW horizon -> team_env -> waiver -> my_week -> player_values -> track record)
+## derive: rebuild the weekly artifacts for SEASON (ownership -> panel && next-GW xP && 3-GW horizon -> team_env -> waiver -> my_week -> decision archive/grade -> player_values -> calibration -> track record)
+## decision_eval and calibration are `-`-prefixed: they only feed track_record.md, so a failure warns and never blocks it.
 ## player_values.json (every player's xp_next / xp_h3 / ros_adj) feeds trade_check; it always asks for the model and falls back like waiver.
 ## waiver/my_week consume xp_gw<N>.parquet (SCORER=model) and fall back to the heuristic with a
 ## WARNING when it is missing or stale, so the panel && xP step is `-`-prefixed: a failure there
@@ -61,8 +62,18 @@ derive:
 	-cd apps/backend && uv run python -m backend.ml.teamenv --season $(SEASON) --data-root "$(DATA_DIR)"
 	cd apps/backend && uv run python -m backend.ml.waiver --season $(SEASON) --scorer $(SCORER) --horizon $(HORIZON) --data-root "$(DATA_DIR)"
 	cd apps/backend && uv run python -m backend.ml.myweek --season $(SEASON) --scorer $(SCORER) --data-root "$(DATA_DIR)"
+	-cd apps/backend && uv run python -m backend.ml.decision_eval --season $(SEASON) --data-root "$(DATA_DIR)"
 	cd apps/backend && uv run python -m backend.ml.player_values --season $(SEASON) --data-root "$(DATA_DIR)"
+	-cd apps/backend && uv run python -m backend.ml.calibration --season $(SEASON) --data-root "$(DATA_DIR)"
 	cd apps/backend && uv run python -m backend.ml.trackrecord --season $(SEASON) --data-root "$(DATA_DIR)"
+
+## eval: calibration (M1 returner start rate, M2 points-per-start shrinkage, M3 ceiling) of every
+## served xp_gw<N>.parquet, then archive this GW's waiver_plan/my_week (while its deadline is open)
+## and grade every archived GW in hindsight. Writes ml/calibration.json and ml/decision_eval.json,
+## which trackrecord renders into track_record.md; derive runs the same steps.
+eval:
+	cd apps/backend && uv run python -m backend.ml.calibration --season $(SEASON) --data-root "$(DATA_DIR)"
+	cd apps/backend && uv run python -m backend.ml.decision_eval --season $(SEASON) --data-root "$(DATA_DIR)"
 
 ## weekly: the whole weekly loop (fetch + derive)
 weekly: fetch derive

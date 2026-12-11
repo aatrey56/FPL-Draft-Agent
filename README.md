@@ -269,7 +269,7 @@ make autopilot-off
 ```
 
 Manual equivalents when you want them: `make serve` / `make weekly` (fetch +
-derive: ownership, then season panel && next-GW xP && 3-GW horizon (`-`-prefixed: a failure warns and waiver/my_week fall back — to the heuristic without the xP file, to the next-GW ranking without the horizon file), then the season's `team_env.json` from that panel (also `-`-prefixed), then waiver and my_week with `SCORER={heuristic,model}` (waiver also `HORIZON={1,3,ros}`, default 3), then the model's weekly track record (`track_record.csv`/`.md`: xP vs realized per finished GW, `live` or `replay`); `SEASON` defaults to 2026-27 and the flat `data/` layout is never written; `make xp GW=n` builds one specific GW's xP and horizon files) / `make matchday` (5-min refresh loop) / `make preflight` (local CI).
+derive: ownership, then season panel && next-GW xP && 3-GW horizon (`-`-prefixed: a failure warns and waiver/my_week fall back — to the heuristic without the xP file, to the next-GW ranking without the horizon file), then the season's `team_env.json` from that panel (also `-`-prefixed), then waiver and my_week with `SCORER={heuristic,model}` (waiver also `HORIZON={1,3,ros}`, default 3), then `decision_eval` (archives this GW's waiver_plan/my_week under `ml/archive/gw<N>/` before its deadline and grades every archived GW in hindsight), then `calibration` (M1 returner start rate, M2 points-per-start shrinkage, M3 ceiling; both `-`-prefixed, also runnable alone as `make eval`), then the model's weekly track record (`track_record.csv`/`.md`: xP vs realized per finished GW, `live` or `replay`, plus the calibration and decision-eval sections); `SEASON` defaults to 2026-27 and the flat `data/` layout is never written; `make xp GW=n` builds one specific GW's xP and horizon files) / `make matchday` (5-min refresh loop) / `make preflight` (local CI).
 
 `make fetch` skips settled gameweeks: a past GW whose bootstrap event is
 `finished` and whose cached `live.json` is a complete payload with every fixture
@@ -329,7 +329,8 @@ apps/
                          my_week, drop-radar, matchfeatures (leakage-safe per-GW
                          training table), matchmodel (two-stage match xP model),
                          matcheval (walk-forward benchmark), trackrecord
-                         (weekly xP-vs-realized log),
+                         (weekly xP-vs-realized log), calibration (M1-M3),
+                         decision_eval (archive + hindsight grading of recs),
                          specs (treat *_SPEC.md as contracts)
     tests/               pytest suite (no network)
 data/                    Raw + derived FPL data (gitignored; flat = 25/26 archive)

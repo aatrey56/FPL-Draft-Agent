@@ -294,6 +294,7 @@ def test_cli_writes_the_scorer_actually_used(weekly_cli_root, weekly_cli_argv, t
     out = tmp_path / "out" / "waiver_plan.json"
     assert wv.main(weekly_cli_argv(out, "model")) == 0
     doc = json.loads(out.read_text())
+    assert doc["gw"] == 6                     # the GW decision_eval archives the plan under
     assert doc["scorer"] == "heuristic" and doc["scorer_requested"] == "model"
     assert doc["xp_fallback"] is True and "xp_gw6.parquet missing" in doc["xp_fallback_reason"]
     assert {r["add_xp_source"] for r in doc["recommendations"]} <= {"heuristic"}
