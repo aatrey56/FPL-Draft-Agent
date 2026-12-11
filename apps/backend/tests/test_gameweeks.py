@@ -169,6 +169,96 @@ def test_unfinished_gameweek_is_excluded_from_panel(tmp_path):
     pd.testing.assert_frame_equal(got, want)
 
 
+def _write_gw2_fixtures(root, flags: list[tuple[bool, bool]]) -> None:
+    """Give GW2's live.json fixtures with (finished_provisional, finished) flags."""
+    path = root / "gw/2/live.json"
+    live = json.loads(path.read_text())
+    live["fixtures"] = [{"id": i, "finished_provisional": prov, "finished": done}
+                        for i, (prov, done) in enumerate(flags)]
+    path.write_text(json.dumps(live))
+
+
+def test_gameweek_enters_the_panel_once_every_fixture_has_ended(tmp_path):
+    """Regression (minutes lag): the bootstrap flags a GW finished a day or more
+    after its last match, so an early next deadline ran a whole GW behind."""
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, False)])
+    got = gameweeks.ingest_local(tmp_path / "gw", tmp_path / "bootstrap/bootstrap-static.json",
+                                 "2026-27", 38)
+    assert set(got["gw"]) == {1, 2}
+
+
+def test_one_fixture_still_in_play_keeps_the_gameweek_out(tmp_path):
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True), (False, False)])
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+    _write_gw2_fixtures(tmp_path, [])                         # no fixtures listed: not over
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+
+
+@pytest.mark.parametrize("content", ["{truncated", "[1, 2]", '{"fixtures": [1, 2]}'])
+def test_malformed_live_json_is_not_finished_and_does_not_crash(tmp_path, caplog, content):
+    _write_season(tmp_path, True)
+    (tmp_path / "gw/2/live.json").write_text(content)
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+
+
+def test_provisional_until_fpl_confirms(tmp_path):
+    """A played-out GW is provisional until its bonus is confirmed (every
+    fixture ``finished``) or the bootstrap flags it; then the label clears."""
+    _write_season(tmp_path, True)
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, False)])
+    report = gameweeks.provisional_report(bootstrap, tmp_path / "gw")
+    assert report["provisional_gws"] == [2] and report["provisional_note"].startswith("GW2 provisional")
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, True)])         # bonus confirmed
+    assert gameweeks.provisional_report(bootstrap, tmp_path / "gw") == {
+        "provisional_gws": [], "provisional_note": None}
+    _write_gw2_fixtures(tmp_path, [(True, False)])
+    bootstrap["events"]["data"][1]["finished"] = True                    # bootstrap flag wins
+    assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
+
+
+def test_a_gameweek_still_in_play_is_not_provisional(tmp_path):
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True), (False, False)])
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
+
+
+def test_a_partial_payload_missing_a_scheduled_fixture_never_counts(tmp_path):
+    """Codex regression: live.json holding only the finished fixture of two
+    must not declare the GW over while the bootstrap still schedules both."""
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True)])                    # fixture id 0 only
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    bootstrap["fixtures"] = {"2": [{"id": 0}, {"id": 1}]}
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+    _write_gw2_fixtures(tmp_path, [(True, True), (True, False)])     # ids 0 and 1, both over
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1, 2}
+
+
+@pytest.mark.parametrize("live", [{"fixtures": True}, {"fixtures": [{"finished_provisional": "true"}]},
+                                  {"fixtures": [{"finished_provisional": "false"}]}])
+def test_wrongly_typed_fixtures_are_not_finished_and_do_not_crash(tmp_path, live):
+    """Codex regression: non-list fixtures crashed; a string flag counted as true."""
+    _write_season(tmp_path, True)
+    (tmp_path / "gw/2/live.json").write_text(json.dumps(live))
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+    assert gameweeks.provisional_gameweeks(bootstrap, tmp_path / "gw") == []
+
+
+def test_without_a_gw_root_only_the_bootstrap_flag_counts(tmp_path):
+    _write_season(tmp_path, True)
+    _write_gw2_fixtures(tmp_path, [(True, True)])
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap) == {1}
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1, 2}
+
+
 def test_main_calls_guard_and_defaults_to_nested_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(gameweeks, "_repo_root", lambda: tmp_path)
     flat = tmp_path / "data/derived/ml/player_gameweeks.parquet"

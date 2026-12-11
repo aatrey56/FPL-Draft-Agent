@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,14 +179,103 @@ func TestTradeCheckRejectsStalePanel(t *testing.T) {
 	}
 }
 
+func TestTradeCheckServesAPanelThroughAPlayedOutGameweek(t *testing.T) {
+	// Regression (minutes lag): GW6's fixtures have all ended, the bootstrap has
+	// not flagged it yet, and derive rebuilt player_values on a panel through
+	// GW6. loadPlayerValues must read the raw live.json, as the panel does.
+	cfg := fixtureConfig(t)
+	writeTradeFixtures(t, cfg, 7)
+	pvPath := filepath.Join(cfg.DerivedRoot, "2026-27/ml/player_values.json")
+	var doc map[string]any
+	if err := readJSONFile(pvPath, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["panel_max_gw"] = 6
+	doc["provisional_gws"] = []int{6}
+	doc["provisional_note"] = "GW6 provisional"
+	writeFixture(t, pvPath, doc)
+	trade := TradeCheckArgs{Give: []string{"Beta"}, Get: []string{"Alpha"}}
+
+	res, _, _ := evaluateTrade(cfg, trade, tradeNow)
+	if text := resultText(t, res); !strings.Contains(text, "last finished GW is 5") {
+		t.Fatalf("without GW6 live.json the panel through 6 is ahead of the bootstrap: %s", text)
+	}
+	writeFixture(t, filepath.Join(cfg.RawRoot, "2026-27/gw/6/live.json"), map[string]any{
+		"elements": map[string]any{}, "fixtures": []map[string]any{
+			{"finished": true, "finished_provisional": true}, {"finished_provisional": true}}})
+	res, _, _ = evaluateTrade(cfg, trade, tradeNow)
+	text := resultText(t, res)
+	if !strings.Contains(text, `"value_source": "model"`) {
+		t.Fatalf("a played-out GW6 must make the panel through 6 fresh: %s", text)
+	}
+	if !strings.Contains(text, `"provisional_gws": [`) || !strings.Contains(text, "GW6 provisional") {
+		t.Fatalf("trade_check must say GW6 is provisional: %s", text)
+	}
+	// Codex regression: once FPL confirms GW6 (bonus in), values built on its
+	// provisional stats are stale even though panel_max_gw still matches.
+	writeFixture(t, filepath.Join(cfg.RawRoot, "2026-27/gw/6/live.json"), map[string]any{
+		"elements": map[string]any{}, "fixtures": []map[string]any{
+			{"finished": true, "finished_provisional": true}, {"finished": true, "finished_provisional": true}}})
+	res, _, _ = evaluateTrade(cfg, trade, tradeNow)
+	if text := resultText(t, res); !strings.Contains(text, "built on provisional GW6 stats that FPL has since confirmed") {
+		t.Fatalf("confirmed GW6 must make provisional values stale: %s", text)
+	}
+}
+
 func TestLastFinishedEvent(t *testing.T) {
 	var cal bootstrapCalendar
-	if got := lastFinishedEvent(cal); got != 0 {
+	if got := lastFinishedEvent(cal, ""); got != 0 {
 		t.Fatalf("no events: got %d, want 0", got)
 	}
 	cal.Events.Data = []deadlineEvent{{ID: 3, Finished: true}, {ID: 1, Finished: true}, {ID: 4}}
-	if got := lastFinishedEvent(cal); got != 3 {
+	if got := lastFinishedEvent(cal, ""); got != 3 {
 		t.Fatalf("got %d, want 3", got)
+	}
+}
+
+func TestLastFinishedEventCountsAPlayedOutGameweek(t *testing.T) {
+	// Regression (minutes lag): GW4's fixtures have all ended but the bootstrap
+	// has not flagged it yet; the panel already holds GW4, so this must say 4.
+	gwRoot := t.TempDir()
+	live := func(gw int, fixtures ...map[string]any) {
+		writeFixture(t, filepath.Join(gwRoot, strconv.Itoa(gw), "live.json"),
+			map[string]any{"elements": map[string]any{}, "fixtures": fixtures})
+	}
+	var cal bootstrapCalendar
+	cal.Events.Data = []deadlineEvent{{ID: 3, Finished: true}, {ID: 4}, {ID: 5}}
+	live(4, map[string]any{"finished": true}, map[string]any{"finished_provisional": true})
+	live(5, map[string]any{"finished_provisional": true}, map[string]any{"finished_provisional": false})
+	if got := lastFinishedEvent(cal, gwRoot); got != 4 {
+		t.Fatalf("got %d, want 4 (GW5 still has a fixture in play)", got)
+	}
+	if got := lastFinishedEvent(cal, ""); got != 3 {
+		t.Fatalf("without a gw root only the bootstrap flag counts: got %d, want 3", got)
+	}
+	// Codex regression: a partial payload missing a scheduled fixture is not over.
+	cal.Fixtures = map[string][]struct {
+		ID          int    `json:"id"`
+		KickoffTime string `json:"kickoff_time"`
+	}{"4": {{ID: 41}, {ID: 42}}}
+	live(4, map[string]any{"id": 41, "finished": true})
+	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
+		t.Fatalf("partial payload: got %d, want 3", got)
+	}
+	live(4, map[string]any{"id": 41, "finished": true}, map[string]any{"id": 42, "finished_provisional": true})
+	if got := lastFinishedEvent(cal, gwRoot); got != 4 {
+		t.Fatalf("both scheduled fixtures over: got %d, want 4", got)
+	}
+	if p := provisionalEvents(cal, gwRoot); !p[4] || len(p) != 1 {
+		t.Fatalf("GW4 has a fixture without bonus: provisional = %v", p)
+	}
+	writeFixture(t, filepath.Join(gwRoot, "4", "live.json"), map[string]any{"fixtures": []map[string]any{
+		{"id": 41, "finished_provisional": "true"}, {"id": 42, "finished_provisional": true}}})
+	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
+		t.Fatalf("a string flag is malformed, not over: got %d", got)
+	}
+	cal.Fixtures = nil
+	live(4) // no fixtures listed: not over
+	if got := lastFinishedEvent(cal, gwRoot); got != 3 {
+		t.Fatalf("empty fixtures: got %d, want 3", got)
 	}
 }
 

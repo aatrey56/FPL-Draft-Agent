@@ -271,6 +271,26 @@ make autopilot-off
 Manual equivalents when you want them: `make serve` / `make weekly` (fetch +
 derive: ownership, then season panel && next-GW xP && 3-GW horizon (`-`-prefixed: a failure warns and waiver/my_week fall back — to the heuristic without the xP file, to the next-GW ranking without the horizon file), then the season's `team_env.json` from that panel (also `-`-prefixed), then waiver and my_week with `SCORER={heuristic,model}` (waiver also `HORIZON={1,3,ros}`, default 3), then the model's weekly track record (`track_record.csv`/`.md`: xP vs realized per finished GW, `live` or `replay`); `SEASON` defaults to 2026-27 and the flat `data/` layout is never written; `make xp GW=n` builds one specific GW's xP and horizon files) / `make matchday` (5-min refresh loop) / `make preflight` (local CI).
 
+The season panel, and with it minutes, form and the xP staleness check,
+counts a gameweek as finished as soon as every fixture in its `live.json` is
+`finished_provisional` (final whistle). It does not wait for the bootstrap
+event's `finished` flag, which FPL sets a day or more later; with an early
+next deadline, waiting left every tool a whole GW behind. Bonus may still be
+missing at that point. Because `make fetch` keeps re-downloading the GW until
+bonus is confirmed (below) and derive rebuilds the panel from scratch, the
+bonus lands on a later run. The track record alone still waits for the
+bootstrap flag, since it never re-scores a recorded GW. Until FPL confirms
+such a GW (bonus added, or the bootstrap flag set), waiver_plan, my_week,
+player_values and trade_check list it in `provisional_gws` with a
+`provisional_note`. That tells the user the numbers are not official yet;
+the label clears itself on the next derive after FPL finalises the GW. A GW
+only counts as played-out when its `live.json` lists every fixture the
+bootstrap schedules for it, so a partial payload never does. xP files are
+stamped with the provisional GWs they trained on, and `player_values.json`
+records them too. Once FPL confirms such a GW, waiver_plan, my_week,
+player_values and trade_check treat those files as stale and fall back
+loudly until derive rebuilds them, so pre-bonus values never pass as final.
+
 `make fetch` skips settled gameweeks: a past GW whose bootstrap event is
 `finished` and whose cached `live.json` is a complete payload with every fixture
 `finished` (bonus confirmed, not just `finished_provisional`) is not

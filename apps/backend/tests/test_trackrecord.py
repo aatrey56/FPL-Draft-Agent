@@ -176,6 +176,20 @@ def test_xp_file_written_after_the_deadline_is_not_live(panel, frame, tmp_path, 
     assert set(table.loc[table["gw"] == 2, "source"]) == {"live"}
 
 
+def test_gameweek_without_confirmed_bonus_is_not_scored_yet(panel, frame, tmp_path, caplog):
+    """The panel takes GW4 once its fixtures end, before bonus is confirmed;
+    a recorded GW is never re-scored, so it waits for the bootstrap flag."""
+    ml_dir = tmp_path / "ml"
+    bootstrap = {"events": {"current": 4, "next": 5, "data": [
+        {"id": gw, "finished": gw < 4} for gw in range(1, 6)]}}
+    with caplog.at_level(logging.INFO):
+        table = _run(panel, ml_dir, bootstrap=bootstrap)
+    assert sorted(table["gw"].unique()) == [2, 3]
+    assert "bonus not confirmed" in caplog.text
+    bootstrap["events"]["data"][3]["finished"] = True
+    assert sorted(_run(panel, ml_dir, bootstrap=bootstrap)["gw"].unique()) == [2, 3, 4]
+
+
 def test_gameweek_without_xp_or_training_rows_errors_naming_it(tmp_path):
     thin = _season(LIVE_SEASON, 2, seed=3)
     with pytest.raises(tr.TrackRecordError, match=r"^GW2: no xp_gw2\.parquet"):

@@ -332,7 +332,9 @@ heuristic fixture loads and my_week's `gw` used to start at N (the smallest
 fixture-map key, a locked gameweek) and now start at N+1. Between gameweeks
 the heuristic output is unchanged. `xp_gw<N>.parquet` is stale unless its `gw`
 is N and its `panel_max_gw` (the last finished GW in the training panel,
-stamped by `build_gw_xp`) equals the bootstrap's last finished gameweek;
+stamped by `build_gw_xp`) equals the last finished gameweek (the bootstrap
+flag, or every fixture in the GW's `live.json` ended — `gameweeks.finished_gameweeks`,
+the rule the panel is built with);
 `make derive` chains the panel rebuild and the xP build with `&&`, so a
 failed panel step never yields an xP file trained on an old panel.
 Between gameweeks that is N-1. Mid-gameweek (GW N-1 in play, planning for N)

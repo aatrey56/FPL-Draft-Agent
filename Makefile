@@ -34,8 +34,9 @@ fetch-all:
 ## the track record still build (GW38 must still be scored).
 ## Panel and xP are chained with && on one recipe line, so xP never trains on an unrefreshed
 ## panel; the xP file records the panel's last finished GW (panel_max_gw) and waiver/my_week
-## reject it unless that equals the bootstrap's last finished GW (N-1 between gameweeks,
-## N-2 mid-gameweek while N-1 is still in play).
+## reject it unless that equals the last finished GW (N-1 between gameweeks, N-2 mid-gameweek
+## while N-1 is still in play). "Finished" = the bootstrap flag OR every fixture in the GW's
+## live.json has ended (gameweeks.finished_gameweeks), the same rule the panel is built with.
 ## The 3-GW horizon (xp_horizon_gw<N>.parquet, GW N..N+2 with features frozen at N) is built
 ## right after xp_gw<N> on the same line, so it fails together with it and never blocks
 ## waiver/my_week: without a fresh horizon file waiver ranks on the next GW and says so

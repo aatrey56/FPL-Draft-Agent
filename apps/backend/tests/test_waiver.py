@@ -474,6 +474,79 @@ def test_resolve_scorer_rejects_a_panel_behind_the_last_finished_gameweek(tmp_pa
         "but the last finished gw is 4 (panel not refreshed; stale)")
 
 
+def _gw5_over(root):
+    """A raw gw/ dir where every GW5 fixture has ended (bootstrap not yet finished)."""
+    (root / "gw/5").mkdir(parents=True)
+    (root / "gw/5/live.json").write_text(json.dumps(
+        {"elements": {}, "fixtures": [{"finished_provisional": True, "finished": False}]}))
+    return root / "gw"
+
+
+def test_resolve_scorer_counts_a_played_out_gameweek_before_the_bootstrap_does(tmp_path):
+    """Regression (minutes lag): once GW5's fixtures have all ended the panel
+    holds GW5, so a file trained through GW5 is fresh, not stale."""
+    gw_root = _gw5_over(tmp_path / "raw")
+    _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=5).to_parquet(tmp_path / "xp_gw6.parquet")
+    frame, meta = wv.resolve_scorer("model", MID_GW6, tmp_path, gw_root)
+    assert frame is not None and not meta["xp_fallback"]
+    # without the raw gw dir the bootstrap alone says GW4: the same file is rejected
+    frame, meta = wv.resolve_scorer("model", MID_GW6, tmp_path)
+    assert frame is None and "last finished gw is 4" in meta["xp_fallback_reason"]
+
+
+def test_resolve_scorer_rejects_a_file_built_before_the_gameweek_played_out(tmp_path):
+    gw_root = _gw5_over(tmp_path / "raw")
+    _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=4).to_parquet(tmp_path / "xp_gw6.parquet")
+    frame, meta = wv.resolve_scorer("model", MID_GW6, tmp_path, gw_root)
+    assert frame is None and "last finished gw is 5" in meta["xp_fallback_reason"]
+
+
+def _gw5_played_out_unflagged(root):
+    """weekly_cli_root with GW5 not yet flagged finished but every fixture ended."""
+    path = root / "raw/2026-27/bootstrap/bootstrap-static.json"
+    bootstrap = json.loads(path.read_text())
+    bootstrap["events"]["data"][0]["finished"] = False
+    path.write_text(json.dumps(bootstrap))
+    return _gw5_over(root / "raw/2026-27")
+
+
+@pytest.mark.parametrize("cli", ["waiver", "myweek", "player_values"])
+def test_every_cli_counts_a_played_out_gameweek(weekly_cli_root, weekly_cli_argv, tmp_path, cli):
+    """Review regression (minutes lag): each CLI must pass the raw gw dir to the
+    staleness check, or a file trained through the played-out GW5 is rejected
+    from the final whistle until the bootstrap flag flips."""
+    from backend.ml import myweek, player_values
+    _gw5_played_out_unflagged(weekly_cli_root)
+    ml_dir = weekly_cli_root / "derived/2026-27/ml"
+    _gw_xp([(102, 6.0), (101, 1.0)], gw=6).to_parquet(ml_dir / "xp_gw6.parquet")  # panel through 5
+    out = tmp_path / "out" / f"{cli}.json"
+    argv = weekly_cli_argv(out, "model")
+    if cli == "player_values":                 # no --league/--entry/--scorer model default
+        argv = ["--season", "2026-27", "--data-root", str(weekly_cli_root), "--out", str(out)]
+    main = {"waiver": wv.main, "myweek": myweek.main, "player_values": player_values.main}[cli]
+    assert main(argv) == 0
+    doc = json.loads(out.read_text())
+    assert doc["xp_fallback"] is False and doc["scorer"] == "model", doc["xp_fallback_reason"]
+    # ...and says GW5's numbers are not official yet (bonus not confirmed)
+    assert doc["provisional_gws"] == [5] and "GW5 provisional" in doc["provisional_note"]
+
+
+def test_xp_trained_on_provisional_stats_goes_stale_once_fpl_confirms(tmp_path):
+    """Codex regression: after FPL confirms GW5 the panel GW still matches, so a
+    file trained on GW5's pre-bonus stats passed while the warning cleared."""
+    from backend.ml import matchmodel
+    path = tmp_path / "xp_gw6.parquet"
+    matchmodel.write_xp(_gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=5), path,
+                        provisional_gws=[5])
+    assert wv.read_gw_xp(path, 6, 5, provisional_now=[5])[1] is None        # still provisional
+    frame, reason = wv.read_gw_xp(path, 6, 5, provisional_now=[])
+    assert frame is None and "provisional gw [5]" in reason and "confirmed" in reason
+    assert wv.read_gw_xp(path, 6, 5)[1] is None                             # check skipped
+    unstamped = tmp_path / "xp_old.parquet"
+    _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=5).to_parquet(unstamped)
+    assert wv.read_gw_xp(unstamped, 6, 5, provisional_now=[])[1] is None    # pre-stamp file
+
+
 def test_resolve_scorer_rejects_a_mid_gameweek_file_once_the_gameweek_finishes(tmp_path):
     """The file built mid-GW (panel through 4) goes stale when GW5 finishes."""
     _gw_xp([(200, 6.5)], gw=6).assign(panel_max_gw=4).to_parquet(tmp_path / "xp_gw6.parquet")

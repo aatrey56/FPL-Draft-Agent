@@ -44,6 +44,7 @@ from dotenv import load_dotenv
 from backend.ml import jsonutil, paths
 from backend.ml import lineup as lu
 from backend.ml import waiver as wv
+from backend.ml.gameweeks import provisional_report
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     seasons = pd.read_parquet(paths.seasons_table_path(args.data_root))
     ml_dir = paths.derived_root(args.season, args.data_root) / "ml"
 
-    gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir)
+    gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir, raw_root / "gw")
     players = gw_xp_table(
         bootstrap, seasons, projections_path,
         gw_xp=gw_xp,
@@ -287,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     week.update(never_drop_report)
     # scorer = what actually ran; xp_fallback/_reason say why model was not used
     week.update(scorer_meta)
+    week.update(provisional_report(bootstrap, raw_root / "gw"))
 
     fallback = f" — FALLBACK: {week['xp_fallback_reason']}" if week["xp_fallback"] else ""
     print(f"\n== MY WEEK — GW{week['gw']} best XI {week['formation']} (xP {week['xi_gw_xp']}, "

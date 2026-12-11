@@ -55,6 +55,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
 
+from backend.ml import gameweeks
 from backend.ml import matcheval as me
 from backend.ml import matchmodel as mm
 from backend.ml.matchfeatures import build_match_frame
@@ -104,6 +105,18 @@ def _deadline(bootstrap: dict | None, gw: int) -> datetime | None:
         if int(event.get("id", -1)) == gw:
             return mm._parse_deadline(event.get("deadline_time"))
     return None
+
+
+def unconfirmed_gameweeks(bootstrap: dict) -> set[int]:
+    """Gameweeks the bootstrap lists but has not flagged ``finished`` (bonus pending).
+
+    A gameweek the bootstrap does not list at all is not held back.
+    """
+    events = bootstrap.get("events") or []
+    if isinstance(events, dict):
+        events = events.get("data") or []
+    listed = {int(e["id"]) for e in events if "id" in e}
+    return listed - gameweeks.finished_gameweeks(bootstrap)
 
 
 def _forecast_gws(path: Path) -> set[int]:
@@ -409,6 +422,13 @@ def run(panel: pd.DataFrame, season: str, ml_dir: Path, bootstrap: dict | None =
     recorded = {int(gw): source for gw, source
                 in existing.groupby("gw")["source"].first().items()}
     targets = finished_gameweeks(frame, season)
+    if bootstrap is not None:
+        # The panel takes a GW once its fixtures have ended, before FPL confirms
+        # bonus; a recorded GW is never re-scored, so wait for the bootstrap flag.
+        pending = sorted(set(targets) & unconfirmed_gameweeks(bootstrap))
+        if pending:
+            logger.info("GW%s: in the panel but bonus not confirmed yet; not scored", pending)
+        targets = [gw for gw in targets if gw not in pending]
     if gws is not None:
         targets = [gw for gw in targets if gw in set(gws)]
     force = rescore or gws is not None
@@ -480,7 +500,8 @@ def main(argv: list[str] | None = None) -> int:
     if bootstrap_path.exists():
         bootstrap = json.loads(bootstrap_path.read_text(encoding="utf-8"))
     else:
-        logger.warning("no bootstrap at %s; live files are trusted without a deadline check",
+        logger.warning("no bootstrap at %s; live files are trusted without a deadline check "
+                       "and GWs are scored without waiting for bonus confirmation",
                        bootstrap_path)
     try:
         panel = _load_panels([derived / "ml/player_gameweeks.parquet",

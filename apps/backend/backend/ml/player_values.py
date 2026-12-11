@@ -41,6 +41,7 @@ import pandas as pd
 from backend.ml import jsonutil, paths
 from backend.ml.jsonutil import write_atomic
 from backend.ml import waiver as wv
+from backend.ml.gameweeks import provisional_report
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +109,8 @@ def main(argv: list[str] | None = None) -> int:
     seasons = pd.read_parquet(paths.seasons_table_path(args.data_root))
     ml_dir = paths.derived_root(args.season, args.data_root) / "ml"
 
-    gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir)
-    horizon_xp, horizon_meta = wv.resolve_horizon("3", gw_xp, bootstrap, ml_dir)
+    gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir, raw_root / "gw")
+    horizon_xp, horizon_meta = wv.resolve_horizon("3", gw_xp, bootstrap, ml_dir, raw_root / "gw")
     gw = wv.next_event(bootstrap)
     players = wv.build_player_table(
         bootstrap, seasons, projections_path, gw_xp=gw_xp, horizon_xp=horizon_xp,
@@ -120,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         wv.event_deadlines(bootstrap), horizon_xp)
 
     meta = {**scorer_meta, **{k: horizon_meta[k] for k in
-                              ("horizon_fallback", "horizon_fallback_reason", "horizon_events")}}
+                              ("horizon_fallback", "horizon_fallback_reason", "horizon_events")},
+            **provisional_report(bootstrap, raw_root / "gw")}
     doc = build_player_values(players, season=args.season, gw=gw,
                               panel_max_gw=_panel_max_gw(gw_xp), meta=meta,
                               generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
