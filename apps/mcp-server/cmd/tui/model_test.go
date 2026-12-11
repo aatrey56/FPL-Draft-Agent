@@ -341,7 +341,10 @@ func TestEventsFromMatchFile(t *testing.T) {
 		},
 		"fixtures": []map[string]any{{"team_h": 1, "team_a": 2, "started": true, "finished": false}},
 	})
-	now := time.Now().UTC()
+	// Noon today (EST), not time.Now(): the feed keeps only today's EST events,
+	// so "now + 1 minute" fell on tomorrow when the test ran at 23:59 EST.
+	day := time.Now().In(eastern)
+	now := time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, eastern).UTC()
 	// Two events today: Striker (mine, element 1, FWD) scores at 55'; OppKeeper
 	// booked later at 78'. Chronological order + real minutes must survive.
 	write(t, filepath.Join(dir, "gw/1/match_events.json"), map[string]any{
