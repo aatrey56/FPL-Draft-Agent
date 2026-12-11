@@ -220,8 +220,9 @@ def fixtures_all_played(live: dict) -> bool:
     the bonus up on a later run.
     """
     fixtures = live.get("fixtures") or []
-    return bool(fixtures) and all(f.get("finished_provisional") or f.get("finished")
-                                  for f in fixtures)
+    return bool(fixtures) and all(
+        isinstance(f, dict) and bool(f.get("finished_provisional") or f.get("finished"))
+        for f in fixtures)
 
 
 def finished_gameweeks(bootstrap: dict, gw_root: Path | None = None) -> set[int]:
@@ -246,7 +247,12 @@ def finished_gameweeks(bootstrap: dict, gw_root: Path | None = None) -> set[int]
         path = Path(gw_root) / str(gw) / "live.json"
         if gw in finished or not path.exists():
             continue
-        if fixtures_all_played(json.loads(path.read_text(encoding="utf-8"))):
+        try:
+            live = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            logger.warning("%s unreadable (%s); GW%d not counted as finished", path, error, gw)
+            continue
+        if isinstance(live, dict) and fixtures_all_played(live):
             logger.info("GW%d: every fixture has ended (bootstrap not yet finished); "
                         "counted as finished", gw)
             finished.add(gw)

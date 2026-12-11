@@ -500,7 +500,8 @@ def main(argv: list[str] | None = None) -> int:
     if bootstrap_path.exists():
         bootstrap = json.loads(bootstrap_path.read_text(encoding="utf-8"))
     else:
-        logger.warning("no bootstrap at %s; live files are trusted without a deadline check",
+        logger.warning("no bootstrap at %s; live files are trusted without a deadline check "
+                       "and GWs are scored without waiting for bonus confirmation",
                        bootstrap_path)
     try:
         panel = _load_panels([derived / "ml/player_gameweeks.parquet",

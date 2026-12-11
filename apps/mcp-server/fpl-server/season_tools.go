@@ -172,7 +172,8 @@ func fixturesAllPlayed(path string) bool {
 // loadPlayerValues returns the model values for the season, or (nil, reason)
 // when trade_check must fall back to the heuristic: the file is missing or
 // unreadable, its gw is not the bootstrap's next gameweek (stale), its
-// panel_max_gw is not the bootstrap's last finished gameweek (stale panel —
+// panel_max_gw is not the last finished gameweek (lastFinishedEvent: the
+// bootstrap flag or every fixture in the GW's live.json ended; stale panel —
 // the same contract as Python waiver.read_gw_xp), or it was itself built
 // without the match model.
 func loadPlayerValues(cfg ServerConfig, season string, now time.Time) (*playerValuesDoc, string) {

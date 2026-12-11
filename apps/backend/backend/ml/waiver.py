@@ -332,9 +332,10 @@ def read_gw_xp(path: Path, expected_gw: int | None, last_finished: int | None = 
     is usable for ``expected_gw``, else ``(None, reason)`` — the reason is
     written to the artifact so a fallback is never silent.
 
-    ``last_finished`` is the last finished gameweek in the bootstrap (0 before
-    GW1 finishes); the file must have been trained on a panel through exactly
-    that GW. None means "assume ``expected_gw - 1``" (the between-gameweeks
+    ``last_finished`` is the last finished gameweek (0 before GW1 finishes;
+    ``gameweeks.finished_gameweeks(bootstrap, gw_root)``: the bootstrap flag or
+    every fixture ended); the file must have been trained on a panel through
+    exactly that GW. None means "assume ``expected_gw - 1``" (the between-gameweeks
     case). Mid-gameweek — GW N-1 in play, planning for N — the freshest panel
     ends at N-2, which is what ``last_finished`` is then, so the file is
     served from the deadline onward instead of being rejected until GW N-1

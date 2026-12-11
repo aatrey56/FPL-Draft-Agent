@@ -179,6 +179,34 @@ func TestTradeCheckRejectsStalePanel(t *testing.T) {
 	}
 }
 
+func TestTradeCheckServesAPanelThroughAPlayedOutGameweek(t *testing.T) {
+	// Regression (minutes lag): GW6's fixtures have all ended, the bootstrap has
+	// not flagged it yet, and derive rebuilt player_values on a panel through
+	// GW6. loadPlayerValues must read the raw live.json, as the panel does.
+	cfg := fixtureConfig(t)
+	writeTradeFixtures(t, cfg, 7)
+	pvPath := filepath.Join(cfg.DerivedRoot, "2026-27/ml/player_values.json")
+	var doc map[string]any
+	if err := readJSONFile(pvPath, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["panel_max_gw"] = 6
+	writeFixture(t, pvPath, doc)
+	trade := TradeCheckArgs{Give: []string{"Beta"}, Get: []string{"Alpha"}}
+
+	res, _, _ := evaluateTrade(cfg, trade, tradeNow)
+	if text := resultText(t, res); !strings.Contains(text, "last finished GW is 5") {
+		t.Fatalf("without GW6 live.json the panel through 6 is ahead of the bootstrap: %s", text)
+	}
+	writeFixture(t, filepath.Join(cfg.RawRoot, "2026-27/gw/6/live.json"), map[string]any{
+		"elements": map[string]any{}, "fixtures": []map[string]any{
+			{"finished": true, "finished_provisional": true}, {"finished_provisional": true}}})
+	res, _, _ = evaluateTrade(cfg, trade, tradeNow)
+	if text := resultText(t, res); !strings.Contains(text, `"value_source": "model"`) {
+		t.Fatalf("a played-out GW6 must make the panel through 6 fresh: %s", text)
+	}
+}
+
 func TestLastFinishedEvent(t *testing.T) {
 	var cal bootstrapCalendar
 	if got := lastFinishedEvent(cal, ""); got != 0 {

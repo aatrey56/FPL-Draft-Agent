@@ -197,6 +197,14 @@ def test_one_fixture_still_in_play_keeps_the_gameweek_out(tmp_path):
     assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
 
 
+@pytest.mark.parametrize("content", ["{truncated", "[1, 2]", '{"fixtures": [1, 2]}'])
+def test_malformed_live_json_is_not_finished_and_does_not_crash(tmp_path, caplog, content):
+    _write_season(tmp_path, True)
+    (tmp_path / "gw/2/live.json").write_text(content)
+    bootstrap = json.loads((tmp_path / "bootstrap/bootstrap-static.json").read_text())
+    assert gameweeks.finished_gameweeks(bootstrap, tmp_path / "gw") == {1}
+
+
 def test_without_a_gw_root_only_the_bootstrap_flag_counts(tmp_path):
     _write_season(tmp_path, True)
     _write_gw2_fixtures(tmp_path, [(True, True)])
