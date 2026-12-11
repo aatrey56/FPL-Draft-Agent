@@ -118,6 +118,21 @@ preseason tool) still reads the flat 2026-27 projection directly.
   `unprojected_squad`, never auto-dropped. The heuristic scorer keeps its
   frozen pick: ROS-projected players only, by `ros_adj`. `drop_candidates`
   lists the top 3 per position in that order.
+- **Returner guardrail**: a *returner* averaged 60+ minutes a game in GW
+  N-8..N-4 and played 0 in at least one of N-3..N-1 (per-fixture minutes;
+  blank and not-yet-played GWs are skipped; `backend/ml/roles.py`, the
+  definition calibration's M1 uses too). The model underrates fit returners'
+  start chance (0.69 actual vs 0.45 predicted on GW7-14), so a returner in
+  the squad is never the drop pick or a `drop_candidates` row
+  (`returners_protected` lists them). An add who is a returner carries
+  `add_returner`. my_week flags him with warning code `returner` and every
+  row carries `returner` and `xp_ceiling`.
+- **Churn**: `xi_gain_per_gw` is how much a swap raises the best XI per GW
+  (`xp_next` under `--horizon 1`, else `next3_xp / 3`); a bench-for-bench
+  swap is ~0 whatever its raw gain. An `upgrade` or `stream` below 1.0
+  (`CHURN_XI_GAIN_PER_GW`) is relabelled `churn` and listed after every
+  other rec; a `hold` keeps its label. Recs also carry `add_xp_ceiling` /
+  `drop_xp_ceiling`.
 - **Diversified top N + `best_by_position`**: under the model scorer
   `recommendations` caps any one drop player at 3 recs (`MAX_RECS_PER_DROP`;
   recs past the cap only backfill, after the others, when the list would be

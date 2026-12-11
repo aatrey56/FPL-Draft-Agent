@@ -851,6 +851,80 @@ def test_rec_role_fields_are_plain_json_types_when_every_flag_is_known(tmp_path)
     json.loads(jsonutil.dumps_strict({k: result[k] for k in ("recommendations", "drop_candidates")}))
 
 
+# Weak (402) averaged 90 in GW1-4, then missed GW6: a returner for GW8.
+RETURNER_PANEL = {402: [90, 90, 90, 90, 90, 0, 90], 401: [90] * 7}
+
+
+def test_a_returner_is_never_the_drop_pick(tmp_path):
+    """Regression (2026-12 audit): dropping regular starters back from a
+    0-minute GW was the costliest miss; the model underrates their start chance."""
+    result = _drop_world(tmp_path, departed_status="a", season_panel=_panel(RETURNER_PANEL),
+                         target_gw=8)
+    assert "Weak" not in {r["drop"] for r in result["recommendations"]}
+    assert result["returners_protected"] == ["Weak"]
+    # the drop pick falls to the next DEF in order
+    assert [c["web_name"] for c in result["drop_candidates"]] == ["Solid", "Departed"]
+    # without the panel he is the drop again (nothing marks him)
+    plain = _drop_world(tmp_path, departed_status="a", target_gw=8)
+    assert {r["drop"] for r in plain["recommendations"]} == {"Weak"}
+    assert plain["returners_protected"] == []
+
+
+def test_a_departed_returner_is_still_dropped(tmp_path):
+    panel = _panel({**RETURNER_PANEL, 400: [90, 90, 90, 90, 90, 0, 0]})
+    result = _drop_world(tmp_path, season_panel=panel, target_gw=8)
+    assert {r["drop"] for r in result["recommendations"]} == {"Departed"}
+    assert "Departed" not in result["returners_protected"]
+
+
+def test_recs_carry_both_sides_xp_ceiling(tmp_path):
+    gw_xp = _gw_xp([(410, 5.0), (411, 4.0), (300, 3.0), (402, 1.0)])
+    rec = next(r for r in _drop_world(tmp_path, gw_xp=gw_xp, departed_status="a")["recommendations"]
+               if r["add"] == "FreeA")
+    assert (rec["add_xp_ceiling"], rec["drop_xp_ceiling"]) == (8.0, 4.0)   # Weak: 1.0 + 3.0
+
+
+def test_returner_on_the_add_side_is_flagged(tmp_path):
+    panel = _panel({**RETURNER_PANEL, 410: [90, 90, 90, 90, 90, 0, 90]})
+    result = _drop_world(tmp_path, season_panel=panel, target_gw=8)
+    flags = {r["add"]: r["add_returner"] for r in result["recommendations"]}
+    assert flags["FreeA"] is True and flags["FreeB"] is False
+
+
+def _churn_world():
+    """A full 15 valued on next3_xp: starters 6, bench 1, plus three free DEFs."""
+    layout = {"GKP": [5, 1], "DEF": [6, 6, 6, 6, 1], "MID": [6, 6, 6, 6, 1], "FWD": [6, 6, 1]}
+    rows, element = [], 1
+    for position, values in layout.items():
+        for value in values:
+            rows.append({"element": element, "position": position, "next3_xp": float(value),
+                         "xp_next": value / 3})
+            element += 1
+    squad = pd.DataFrame(rows)
+    free = pd.DataFrame([{"element": 100, "position": "DEF", "next3_xp": 3.5, "xp_next": 1.2},
+                         {"element": 101, "position": "DEF", "next3_xp": 9.0, "xp_next": 3.0},
+                         {"element": 102, "position": "DEF", "next3_xp": 5.0, "xp_next": 1.7}])
+    return squad, pd.concat([squad, free], ignore_index=True)
+
+
+def test_swap_that_never_reaches_the_xi_is_churn_and_demoted():
+    squad, players = _churn_world()
+    bench_def = 7                                      # the 1.0 DEF
+    recs = [{"add_element": 100, "drop_element": bench_def, "label": "upgrade"},   # stays on bench
+            {"add_element": 102, "drop_element": bench_def, "label": "hold"},      # long-term call
+            {"add_element": 101, "drop_element": bench_def, "label": "stream"}]    # +3 over 3 GWs
+    out = wv.label_churn(recs, players, squad, "next3")
+    assert [(r["add_element"], r["label"], r["xi_gain_per_gw"]) for r in out] == [
+        (102, "hold", 0.0), (101, "stream", 1.0), (100, "churn", 0.0)]
+
+
+def test_churn_threshold_uses_the_next_gw_under_next1():
+    squad, players = _churn_world()
+    out = wv.label_churn([{"add_element": 101, "drop_element": 7, "label": "upgrade"}],
+                         players, squad, "next1")
+    assert out[0]["xi_gain_per_gw"] == pytest.approx(1.0, abs=0.05)   # 3.0 - 2.0 per GW
+
+
 def test_heuristic_ranking_no_longer_leads_with_a_benched_club_mover(tmp_path):
     """Regression (the Senesi case): on the heuristic scorer a transferred
     player with a big projection and no minutes was the rank-1 add."""

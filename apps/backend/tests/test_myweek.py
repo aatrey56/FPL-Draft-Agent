@@ -119,6 +119,17 @@ def test_build_my_week_xi_bench_and_attention(tmp_path):
     assert "P114" not in xi_names                     # unknown never auto-started
 
 
+def test_returner_warning_is_emitted_before_the_scoring_note():
+    row = pd.Series({"status": "a", "news": "", "xp_source": "heuristic", "expects_model": True,
+                     "role_override": None, "gw_fixture_load": 1.0, "returner": True})
+    assert [code for code, _ in mw.player_warning_items(row)] == [
+        mw.WARNING_RETURNER, mw.WARNING_HEURISTIC_XP]
+    departed = row.copy()
+    departed["status"] = "u"
+    assert mw.WARNING_RETURNER not in [code for code, _ in mw.player_warning_items(departed)]
+    assert mw.player_warning_items(row.drop("returner"))[0][0] == mw.WARNING_HEURISTIC_XP
+
+
 def test_xi_selection_value_ordering():
     """projected+fit > unprojected+fit > unavailable, regardless of gw_xp."""
     projected_fit = pd.Series({"availability": 1.0, "gw_xp": 2.5})
@@ -280,7 +291,8 @@ def test_warning_codes_match_the_fixture_shared_with_go():
     code fails both suites instead of drifting silently."""
     shared = json.loads(SHARED_WARNING_CODES.read_text())["warning_codes"]
     assert [mw.WARNING_DEPARTED, mw.WARNING_DEPARTED_PROTECTED, mw.WARNING_NO_VALUE, mw.WARNING_ROLE_OVERRIDE,
-            mw.WARNING_BLANK_GW, mw.WARNING_AVAILABILITY, mw.WARNING_HEURISTIC_XP] == shared
+            mw.WARNING_BLANK_GW, mw.WARNING_AVAILABILITY, mw.WARNING_RETURNER,
+            mw.WARNING_HEURISTIC_XP] == shared
     declared = {value for name, value in vars(mw).items() if name.startswith("WARNING_")}
     assert declared == set(shared)
 

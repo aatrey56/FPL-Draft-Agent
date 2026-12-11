@@ -104,6 +104,7 @@ WARNING_NO_VALUE = "no_value"
 WARNING_ROLE_OVERRIDE = "role_override"
 WARNING_BLANK_GW = "blank_gw"
 WARNING_AVAILABILITY = "availability"
+WARNING_RETURNER = "returner"
 WARNING_HEURISTIC_XP = "heuristic_xp"
 
 
@@ -135,6 +136,11 @@ def player_warning_items(row: pd.Series) -> list[tuple[str, str]]:
         items.append((WARNING_BLANK_GW, "blank gameweek: no fixture"))
     if row["status"] not in ("a", "u"):
         items.append((WARNING_AVAILABILITY, f"availability [{row['status']}]{news}"))
+    if bool(row.get("returner", False)) and row["status"] != "u":
+        items.append((WARNING_RETURNER,
+                      "returner — regular starter back from a 0-minute GW; the model "
+                      "underrates his start chance (fit returners start ~0.69 vs ~0.45 "
+                      "predicted): don't bench or drop him on p_start alone"))
     if row["xp_source"] == "heuristic" and row["expects_model"]:
         items.append((WARNING_HEURISTIC_XP, "no model xP — heuristic"))
     return items
@@ -205,6 +211,9 @@ def build_my_week(players: pd.DataFrame, element_status: dict,
                 "ros_points": None if pd.isna(p["ros_points"]) else float(p["ros_points"]),
                 "xp_source": p["xp_source"],
                 "p_start": None if pd.isna(p["p_start"]) else float(p["p_start"]),
+                "xp_ceiling": (None if pd.isna(p.get("xp_ceiling", float("nan")))
+                               else float(p["xp_ceiling"])),
+                "returner": bool(p.get("returner", False)),
                 "p_appear": (None if pd.isna(p.get("p_appear", float("nan")))
                              else float(p["p_appear"])),
                 "club_moved": None if pd.isna(p["club_moved"]) else bool(p["club_moved"]),
@@ -272,16 +281,16 @@ def main(argv: list[str] | None = None) -> int:
     ml_dir = paths.derived_root(args.season, args.data_root) / "ml"
 
     gw_xp, scorer_meta = wv.resolve_scorer(args.scorer, bootstrap, ml_dir)
+    season_panel = wv.load_season_panel(ml_dir / "player_gameweeks.parquet", args.season)
     players = gw_xp_table(
         bootstrap, seasons, projections_path,
-        gw_xp=gw_xp,
-        season_panel=wv.load_season_panel(ml_dir / "player_gameweeks.parquet", args.season),
-        prior_season=prior_season)
+        gw_xp=gw_xp, season_panel=season_panel, prior_season=prior_season)
     players, override_report = apply_role_overrides(
         players, wv.load_role_overrides(ml_dir / "role_overrides.json"), next_event(bootstrap),
         wv.event_deadlines(bootstrap))
     players, never_drop_report = wv.apply_never_drop(
         players, wv.load_squad_prefs(ml_dir / "squad_prefs.json"), next_event(bootstrap))
+    players = wv.mark_returners(players, season_panel, next_event(bootstrap))
     week = build_my_week(players, element_status, entry)
     week["gw"] = next_event(bootstrap)
     week.update(override_report)

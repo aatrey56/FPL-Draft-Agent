@@ -650,7 +650,7 @@ func sharedWarningCodes(t *testing.T) []string {
 }
 
 func TestWarningCodesMatchSharedFixture(t *testing.T) {
-	got := []string{warnDeparted, warnDepartedProt, warnNoValue, warnRoleOverride, warnBlankGW, warnAvailability, warnHeuristicXP}
+	got := []string{warnDeparted, warnDepartedProt, warnNoValue, warnRoleOverride, warnBlankGW, warnAvailability, warnReturner, warnHeuristicXP}
 	if want := sharedWarningCodes(t); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("TUI warning codes %v, shared fixture %v", got, want)
 	}

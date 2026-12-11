@@ -1523,6 +1523,7 @@ const (
 	warnRoleOverride = "role_override"
 	warnBlankGW      = "blank_gw"
 	warnAvailability = "availability"
+	warnReturner     = "returner"
 	warnHeuristicXP  = "heuristic_xp"
 )
 
@@ -1599,6 +1600,9 @@ func attentionItem(name string, warnings, codes []string) (railItem, bool) {
 		item.Glyph, item.Note = "◇", "blank GW"
 	case warnAvailability:
 		item.Note = strings.TrimPrefix(text, "availability ")
+	case warnReturner:
+		// informational: the model underrates him — keep him, don't act on p_start.
+		item.Glyph, item.Note = "↺", "returner — keep"
 	}
 	return item, true
 }
