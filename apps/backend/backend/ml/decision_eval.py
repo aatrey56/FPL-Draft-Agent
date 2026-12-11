@@ -168,8 +168,15 @@ def _gain(points: Points, add: int, drop: int, gws: list[int]) -> float | None:
 
 
 def grade_waiver_plan(plan: dict, gw: int, points: Points) -> list[dict[str, Any]]:
-    """One row per recommendation of GW ``gw``'s plan with predicted and realised gains."""
-    horizon = list(range(gw, gw + HORIZON_GWS))
+    """One row per recommendation of GW ``gw``'s plan with predicted and realised gains.
+
+    The multi-GW realised gain covers the events the plan's prediction summed
+    (``horizon_events``, fewer than three near the season's end), so a
+    shortened forecast is graded on its own window; without that field it
+    is GW N..N+2.
+    """
+    horizon = [int(e) for e in plan.get("horizon_events") or []] \
+        or list(range(gw, gw + HORIZON_GWS))
     rows = []
     for rank, rec in enumerate(plan.get("recommendations") or [], start=1):
         add, drop = rec.get("add_element"), rec.get("drop_element")
@@ -328,12 +335,16 @@ def main(argv: list[str] | None = None) -> int:
     ml_dir = paths.derived_root(args.season, args.data_root) / "ml"
     bootstrap_path = raw / "bootstrap" / "bootstrap-static.json"
     panel_path = ml_dir / "player_gameweeks.parquet"
-    for required in (bootstrap_path, panel_path):
-        if not required.exists():
-            print(f"decision_eval: missing {required}")
-            return 1
+    if not bootstrap_path.exists():
+        print(f"decision_eval: missing {bootstrap_path}")
+        return 1
     bootstrap = json.loads(bootstrap_path.read_text(encoding="utf-8"))
+    # Archive first: a failed panel build must not lose this GW's pre-deadline
+    # artifacts (waiver/my_week still build through their heuristic fallback).
     archive_artifacts(ml_dir, bootstrap)
+    if not panel_path.exists():
+        print(f"decision_eval: missing {panel_path}; archived, not graded")
+        return 1
     id_to_code = {int(e["id"]): int(e["code"]) for e in bootstrap.get("elements") or []}
     outcomes = calibration.season_outcomes(pd.read_parquet(panel_path), args.season)
     result = grade(ml_dir, Points(outcomes, id_to_code))

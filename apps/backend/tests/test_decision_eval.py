@@ -201,6 +201,30 @@ def test_cli_fails_cleanly_without_a_bootstrap(tmp_path, capsys):
     assert "missing" in capsys.readouterr().out
 
 
+def test_cli_archives_even_without_a_panel(tmp_path, capsys, monkeypatch):
+    """Review regression: a failed panel build exited before archiving, so the
+    GW's pre-deadline artifacts (still built via the heuristic) were lost."""
+    ml_dir = tmp_path / "derived" / SEASON / "ml"
+    _write(ml_dir, "waiver_plan.json", {"gw": 15, "recommendations": []})
+    boot = tmp_path / "raw" / SEASON / "bootstrap"
+    boot.mkdir(parents=True)
+    (boot / "bootstrap-static.json").write_text(json.dumps({**BOOTSTRAP, "elements": []}))
+    monkeypatch.setattr(de, "datetime", type("FixedNow", (), {
+        "now": staticmethod(lambda tz=None: BEFORE)}))
+    assert de.main(["--season", SEASON, "--data-root", str(tmp_path)]) == 1
+    assert (ml_dir / "archive/gw15/waiver_plan.json").exists()
+    assert "archived, not graded" in capsys.readouterr().out
+
+
+def test_shortened_horizon_is_graded_on_its_own_events():
+    """Review regression: a plan covering only GW37-38 was graded on GW37-39,
+    which never finishes."""
+    points = _points({(1, 37): 5, (2, 37): 1, (1, 38): 2, (2, 38): 2}, [37, 38])
+    plan = {"horizon_events": [37, 38], "recommendations": [
+        {"add_element": 1001, "drop_element": 1002, "next3_gain": 3.0}]}
+    assert de.grade_waiver_plan(plan, 37, points)[0]["actual_next3_gain"] == 4.0
+
+
 def test_points_reuse_calibration_outcomes():
     panel = pd.DataFrame([{"code": 1, "season": SEASON, "gw": 3, "minutes": 45,
                            "started": False, "total_points": 2}])

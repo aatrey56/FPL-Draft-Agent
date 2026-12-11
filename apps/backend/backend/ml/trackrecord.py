@@ -415,7 +415,7 @@ def eval_sections(ml_dir: Path) -> list[list[str]]:
             if not isinstance(doc, dict):
                 raise TypeError(f"expected a JSON object, got {type(doc).__name__}")
             sections.append(render(doc))
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             logger.warning("%s unreadable (%s); its track-record section is left out", name, error)
     return sections
 

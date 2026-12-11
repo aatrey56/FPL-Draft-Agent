@@ -205,7 +205,10 @@ def test_cli_writes_calibration_json_and_track_record_renders_it(tmp_path, capsy
         (ml_dir / "decision_eval.json").write_text(broken)
         sections = tr.eval_sections(ml_dir)
         assert len(sections) == 1 and sections[0][0] == "## Calibration (M1-M3)"
-    rendered = tr.render_markdown(pd.DataFrame(columns=tr.COLUMNS), SEASON, sections)
+    (ml_dir / "decision_eval.json").unlink()
+    (ml_dir / "decision_eval.json").mkdir()                     # OSError on read: left out
+    assert len(tr.eval_sections(ml_dir)) == 1
+    rendered =tr.render_markdown(pd.DataFrame(columns=tr.COLUMNS), SEASON, sections)
     assert "| all | returner | 1 |" in rendered
 
 
