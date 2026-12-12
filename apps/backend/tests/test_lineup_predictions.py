@@ -119,6 +119,10 @@ def test_malformed_xis_are_rejected_not_scored():
     assert snap["invalid_clubs"] == ["Arsenal", "Spurs"]
     assert "1" not in snap["clubs"] and "19" not in snap["clubs"]
     assert snap["clubs"]["18"] == {"xi": [], "unmatched": [], "listed": 0}
+    # Codex round 2: blank entries do not count toward the 11
+    padded = {"gw": 15, "sources": [{"source": "B", "clubs": {
+        "Arsenal": {"xi": ["Raya", "Saka", "", "  "] + [f"X{i}" for i in range(9)]}}}]}
+    assert lp.ingest(padded, BOOTSTRAP)[0]["invalid_clubs"] == []
 
 
 def test_double_gameweek_sheets_are_not_scored_and_legacy_full_sheets_are():

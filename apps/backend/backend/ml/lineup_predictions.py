@@ -156,11 +156,13 @@ def ingest(raw: dict, bootstrap: dict) -> list[dict[str, Any]]:
             if xi is None or xi == []:
                 predicted[str(team)] = {"xi": [], "unmatched": [], "listed": 0}
                 continue
-            if not isinstance(xi, list) or len(xi) > XI_SIZE \
-                    or not all(isinstance(n, str) for n in xi):
-                invalid_clubs.append(club_name)      # not an XI: a squad, a string, ...
+            if not isinstance(xi, list) or not all(isinstance(n, str) for n in xi):
+                invalid_clubs.append(club_name)      # not an XI: a string, mixed types, ...
                 continue
             names = [n for n in xi if n.strip()]
+            if len(names) > XI_SIZE:                 # a squad, not an XI (blanks don't count)
+                invalid_clubs.append(club_name)
+                continue
             ids, missed = [], []
             for name in names:
                 element = match_player(name, rosters.get(team, []))
