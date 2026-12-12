@@ -88,7 +88,8 @@ def match_player(name: str, roster: list[dict]) -> int | None:
 
     Stages, strongest first: web name; full "first second" name (also with
     spaces removed, so "Jay da Silva" finds "Dasilva"); then the weaker
-    surname / single-token stages (surname; the whole name as one token of
+    stages (every word of a multi-word name among his full-name words, so
+    "Bruno Guimarães" finds "Bruno Guimarães Rodriguez Moura"; surname; the whole name as one token of
     the full name; the name's last token against web names and surnames; any
     of the name's tokens as a web name). The first stage with exactly one
     hit decides. A stage with more than one hit means the name is
@@ -125,7 +126,8 @@ def match_player(name: str, roster: list[dict]) -> int | None:
     strong = (lambda e: web(e) == key,
               lambda e: full(e) == key,
               lambda e: squash(full(e)) == squash(key))
-    weak = (lambda e: surname(e) == key,
+    weak = (lambda e: len(words) > 1 and set(words) <= set(full(e).split()),
+            lambda e: surname(e) == key,
             lambda e: key in full(e).split() and len(key) > 3,
             lambda e: web(e).split()[-1:] == [last] or surname(e) == last,
             lambda e: web(e) in tokens)

@@ -135,3 +135,14 @@ def test_double_gameweek_sheets_are_not_scored_and_legacy_full_sheets_are():
     assert actual["ARS"]["full"] is True                     # 11 starters, no flag
     assert "TOT" not in actual                               # two fixtures: ambiguous
 
+
+def test_first_name_plus_one_of_several_surnames_matches():
+    """Regression: "Bruno Guimarães" (Arsenal, FPL second_name "Guimarães Rodriguez
+    Moura", web "Bruno G.") was left unmatched and blamed on the page reader."""
+    roster = [{"id": 452, "web_name": "Bruno G.", "first_name": "Bruno",
+               "second_name": "Guimarães Rodriguez Moura"},
+              {"id": 2, "web_name": "Saka", "first_name": "Bukayo", "second_name": "Saka"}]
+    assert lp.match_player("Bruno Guimarães", roster) == 452
+    assert lp.match_player("Bruno Moura", roster) == 452
+    assert lp.match_player("Bruno Saka", roster) is None              # words split across players
+
