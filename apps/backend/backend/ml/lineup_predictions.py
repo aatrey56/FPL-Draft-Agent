@@ -86,44 +86,55 @@ def club_index(bootstrap: dict) -> dict[str, int]:
 def match_player(name: str, roster: list[dict]) -> int | None:
     """The element id in ``roster`` (one club's elements) that ``name`` means.
 
-    Tried in order, each must be unique: web name; full "first second" name
-    (also with spaces removed, so "Jay da Silva" finds "Dasilva"); surname
-    (last token of second_name); the whole name as one token of the full
-    name; the name's last token against web names and surnames; any of the
-    name's tokens as a web name. None when nothing or more than one player
-    matches.
+    Stages, strongest first: web name; full "first second" name (also with
+    spaces removed, so "Jay da Silva" finds "Dasilva"); then the weaker
+    surname / single-token stages (surname; the whole name as one token of
+    the full name; the name's last token against web names and surnames; any
+    of the name's tokens as a web name). The first stage with exactly one
+    hit decides. A stage with more than one hit means the name is
+    ambiguous: matching stops and returns None rather than letting a weaker
+    stage pick one. In the weaker stages every other token of the name must
+    also fit the candidate (be one of his name tokens, or an initial of one),
+    so "Matty Longstaff" never becomes Sean Longstaff. None when nothing fits.
     """
     key = _norm(name)
     if not key:
         return None
-
-    def unique(pred) -> int | None:
-        hits = [e["id"] for e in roster if pred(e)]
-        return hits[0] if len(hits) == 1 else None
+    words = key.split()
 
     def full(e):
         return _norm(f"{e.get('first_name', '')} {e.get('second_name', '')}")
+
+    def web(e):
+        return _norm(e.get("web_name", ""))
 
     def surname(e):
         tokens = _norm(e.get("second_name", "")).split()
         return tokens[-1] if tokens else ""
 
-    last = key.split()[-1]
     def squash(text: str) -> str:
         return text.replace(" ", "")
 
-    tokens = [t for t in key.split() if len(t) > 3]
-    for pred in (lambda e: _norm(e.get("web_name", "")) == key,
-                 lambda e: full(e) == key,
-                 lambda e: squash(full(e)) == squash(key),
-                 lambda e: surname(e) == key,
-                 lambda e: key in full(e).split() and len(key) > 3,
-                 lambda e: _norm(e.get("web_name", "")).split()[-1:] == [last]
-                 or surname(e) == last,
-                 lambda e: _norm(e.get("web_name", "")) in tokens):
-        found = unique(pred)
-        if found is not None:
-            return found
+    def compatible(e) -> bool:
+        known = set(full(e).split()) | set(web(e).split())
+        return all(w in known or (len(w) == 1 and any(k.startswith(w) for k in known))
+                   for w in words)
+
+    last = words[-1]
+    tokens = [t for t in words if len(t) > 3]
+    strong = (lambda e: web(e) == key,
+              lambda e: full(e) == key,
+              lambda e: squash(full(e)) == squash(key))
+    weak = (lambda e: surname(e) == key,
+            lambda e: key in full(e).split() and len(key) > 3,
+            lambda e: web(e).split()[-1:] == [last] or surname(e) == last,
+            lambda e: web(e) in tokens)
+    for stage, checked in [*((p, False) for p in strong), *((p, True) for p in weak)]:
+        hits = [e["id"] for e in roster if stage(e) and (not checked or compatible(e))]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return None                     # ambiguous: never let a weaker stage choose
     return None
 
 
@@ -135,13 +146,21 @@ def ingest(raw: dict, bootstrap: dict) -> list[dict[str, Any]]:
         rosters.setdefault(element["team"], []).append(element)
     out = []
     for source in raw.get("sources") or []:
-        predicted, unmatched_clubs = {}, []
+        predicted, unmatched_clubs, invalid_clubs = {}, [], []
         for club_name, club in (source.get("clubs") or {}).items():
             team = clubs.get(_norm(club_name))
             if team is None:
                 unmatched_clubs.append(club_name)
                 continue
-            names = [n for n in (club.get("xi") or []) if n]
+            xi = club.get("xi") if isinstance(club, dict) else None
+            if xi is None or xi == []:
+                predicted[str(team)] = {"xi": [], "unmatched": [], "listed": 0}
+                continue
+            if not isinstance(xi, list) or len(xi) > XI_SIZE \
+                    or not all(isinstance(n, str) for n in xi):
+                invalid_clubs.append(club_name)      # not an XI: a squad, a string, ...
+                continue
+            names = [n for n in xi if n.strip()]
             ids, missed = [], []
             for name in names:
                 element = match_player(name, rosters.get(team, []))
@@ -150,7 +169,7 @@ def ingest(raw: dict, bootstrap: dict) -> list[dict[str, Any]]:
         out.append({"source": source.get("source"), "url": source.get("url"),
                     "published": source.get("published"), "fetched_utc": source.get("fetched_utc"),
                     "gw": raw.get("gw"), "clubs": predicted,
-                    "unmatched_clubs": unmatched_clubs})
+                    "unmatched_clubs": unmatched_clubs, "invalid_clubs": invalid_clubs})
     return out
 
 
@@ -158,14 +177,24 @@ def _slug(source: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(source).lower()).strip("-") or "source"
 
 
-def actual_xis(squads: dict) -> dict[int, dict[str, Any]]:
-    """team short name -> {"xi": set of ids, "full": bool} from a squads.json."""
-    out = {}
+def actual_xis(squads: dict) -> dict[str, dict[str, Any]]:
+    """team short name -> {"xi": set of ids, "full": bool} from a squads.json.
+
+    ``full`` follows the fetcher's ``pulse.Sheet.isFull``: the flag, or 11
+    matched starters (sheets cached before the flag existed). A club with two
+    fixtures in the gameweek (a double) is left out: a single predicted XI
+    cannot be scored against two team sheets without knowing which match it
+    meant.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    seen: dict[str, int] = {}
     for fixture in squads.get("fixtures") or []:
         for short, sheet in (fixture.get("sheets") or {}).items():
+            seen[short] = seen.get(short, 0) + 1
             if sheet and sheet.get("xi"):
-                out[short] = {"xi": set(sheet["xi"]), "full": bool(sheet.get("full"))}
-    return out
+                xi = set(sheet["xi"])
+                out[short] = {"xi": xi, "full": bool(sheet.get("full")) or len(xi) == XI_SIZE}
+    return {short: sheet for short, sheet in out.items() if seen[short] == 1}
 
 
 def score_snapshot(snapshot: dict, squads: dict, bootstrap: dict) -> list[dict[str, Any]]:

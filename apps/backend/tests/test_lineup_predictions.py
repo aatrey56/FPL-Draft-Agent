@@ -93,3 +93,41 @@ def test_cli_ingest_then_score(tmp_path, capsys):
         {"fixtures": [{"sheets": {"ARS": {"xi": [1, 3], "full": True}}}]}))
     assert lp.main(["score", *argv]) == 0
     assert "right/11   1.0" in capsys.readouterr().out          # Raya started, Saka did not
+
+
+def test_a_contradicting_first_name_never_falls_back_to_the_surname():
+    """Codex regression: "Matty Longstaff" matched Sean Longstaff."""
+    roster = [{"id": 13, "web_name": "Longstaff", "first_name": "Sean", "second_name": "Longstaff"}]
+    assert lp.match_player("Matty Longstaff", roster) is None
+    assert lp.match_player("S Longstaff", roster) == 13            # an initial fits
+    assert lp.match_player("Longstaff", roster) == 13
+
+
+def test_ambiguity_stops_matching_instead_of_falling_through():
+    """Codex regression: two web-name "King"s fell through to a weaker stage."""
+    roster = [{"id": 1, "web_name": "King", "first_name": "Josh", "second_name": "King"},
+              {"id": 2, "web_name": "King", "first_name": "Ollie", "second_name": "King Johnson"}]
+    assert lp.match_player("King", roster) is None
+    assert lp.match_player("Josh King", roster) == 1
+
+
+def test_malformed_xis_are_rejected_not_scored():
+    squad = [f"P{i}" for i in range(25)]
+    raw = {"gw": 15, "sources": [{"source": "Outlet A", "clubs": {
+        "Arsenal": {"xi": "Raya Saka"}, "Spurs": {"xi": squad}, "Nott'm Forest": {"xi": None}}}]}
+    snap = lp.ingest(raw, BOOTSTRAP)[0]
+    assert snap["invalid_clubs"] == ["Arsenal", "Spurs"]
+    assert "1" not in snap["clubs"] and "19" not in snap["clubs"]
+    assert snap["clubs"]["18"] == {"xi": [], "unmatched": [], "listed": 0}
+
+
+def test_double_gameweek_sheets_are_not_scored_and_legacy_full_sheets_are():
+    """Codex regressions: a DGW's second sheet overwrote the first; sheets cached
+    before the full flag (11 starters, no flag) were dropped."""
+    eleven = list(range(100, 111))
+    squads = {"fixtures": [{"sheets": {"ARS": {"xi": eleven}, "TOT": {"xi": eleven[:3]}}},
+                           {"sheets": {"TOT": {"xi": eleven[3:], "full": True}}}]}
+    actual = lp.actual_xis(squads)
+    assert actual["ARS"]["full"] is True                     # 11 starters, no flag
+    assert "TOT" not in actual                               # two fixtures: ambiguous
+
