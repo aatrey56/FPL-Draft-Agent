@@ -242,6 +242,67 @@ served GW2 forecast scored GKP −0.021 and MID 0.188, where the GW2 replay
 scores 0.388 and 0.346. Replay flatters the model — the edge claimed in the
 live-season check has to be re-earned by live rows from GW6 on.
 
+## Team style features (Phase 3d) — tested, rejected (2026-12-12)
+
+Question: do team pressing/style stats add anything to Stage 2 beyond the
+existing opponent goals / points-allowed features? Answer: **no** — every
+variant is within noise on both seasons, so nothing was wired into
+`matchfeatures` / `matchmodel` / `team_env`. Harness (reproducible, not
+production code): `docs/experiments/team_style_ab.py`.
+
+**Features** (all trailing, built strictly before the GW, own team and
+opponent):
+
+* *Understat* (`$FOOTBALL_DATA_ROOT/managers/team_matches.parquet`): ppda,
+  ppda_allowed, deep, deep_allowed, xpts, npxG, npxGA — mean of the team's
+  last 10 matches kicking off before the GW's FPL deadline (≤400 days back,
+  so it spans the season boundary). Understat names map to FPL ids via the
+  season's bootstrap. The file stops at 2026-10-17 (Understat has served an
+  error page since ~2026-11-03), so it can't serve the live season and was
+  evaluated on 2025-26 only.
+* *FPL panel* (serving-capable): per-fixture team sums of
+  defensive_contribution, tackles, recoveries, CBI, xG, plus xGC — mean over
+  the team's last 10 played GWs of the season.
+
+**Variants**: `press_only` (DEF/GKP + opp deep, own deep_allowed; MID/FWD +
+opp deep_allowed, opp ppda), `style_pos` (those + opp npxG / npxGA),
+`xg_only` (opp/own npxG, npxGA for all), `style_all` (all Understat columns),
+`fpl_pos` (DEF/GKP + opp xG, own xGC; MID/FWD + opp xGC, opp defensive
+contributions), `fpl_all` (all FPL-panel columns).
+
+**Method**: `served_walk_forward`, shipped `SELECTED_ALPHAS`, startable pool;
+Δρ is the paired per-GW difference in Spearman(xp, points) vs `base`, ±1 SE.
+Stage 1 is role-only and untouched, so Brier is identical in every variant
+(2025-26: GKP .121 / DEF .167 / MID .175 / FWD .192).
+
+2025-26, GW6-38 (base ρ: GKP .298, DEF .330, MID .379, FWD .353; MAE 2.00 / 2.29 / 2.03 / 2.35):
+
+| variant | GKP Δρ | DEF Δρ | MID Δρ | FWD Δρ | ΔMAE range |
+|---|---|---|---|---|---|
+| press_only | +.016 ± .012 | +.002 ± .007 | +.003 ± .002 | +.002 ± .006 | −.015…+.007 |
+| style_pos | +.018 ± .016 | +.003 ± .008 | +.001 ± .003 | −.001 ± .006 | −.020…+.005 |
+| xg_only | +.008 ± .014 | +.008 ± .008 | −.001 ± .003 | −.009 ± .007 | −.014…+.003 |
+| style_all | +.028 ± .019 | +.004 ± .009 | −.004 ± .005 | −.018 ± .013 | −.022…+.004 |
+| fpl_pos | +.005 ± .007 | +.002 ± .005 | +.000 ± .001 | −.006 ± .005 | −.007…+.013 |
+| fpl_all | −.013 ± .011 | +.006 ± .008 | −.001 ± .003 | −.003 ± .012 | −.003…+.027 |
+
+2026-27, GW7-14, FPL-panel variants only (base ρ: GKP .242, DEF .324, MID .360, FWD .480):
+
+| variant | GKP Δρ | DEF Δρ | MID Δρ | FWD Δρ |
+|---|---|---|---|---|
+| fpl_pos | −.023 ± .026 | −.000 ± .010 | +.002 ± .004 | −.006 ± .004 |
+| fpl_all | −.019 ± .030 | +.007 ± .012 | +.005 ± .005 | −.002 ± .014 |
+
+Reading: no delta clears 2 SE, the signs flip between positions and seasons,
+and MAE moves by ≤0.03. The best-looking cell (`style_all` GKP +.028) is the
+noisiest position (~18 startable keepers a GW) and comes with FWD −.018.
+Univariately the style columns do carry a little more signal than the
+existing opponent columns (|ρ| with points ≈ .05–.08 vs .02–.06 in the
+startable pool), but it doesn't survive conditioning on player form. Fixture
+context is a small margin in this model; the open lever is per-component
+modelling (clean sheets ↔ opponent attack) under Phase A, not more team
+covariates. Revisit only with that, or once Understat resumes.
+
 ## Phases
 
 ### Phase A — Match xP model  *(core built 2026-08-24)*
