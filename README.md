@@ -271,6 +271,21 @@ make autopilot-off
 Manual equivalents when you want them: `make serve` / `make weekly` (fetch +
 derive: ownership, then season panel && next-GW xP && 3-GW horizon (`-`-prefixed: a failure warns and waiver/my_week fall back — to the heuristic without the xP file, to the next-GW ranking without the horizon file), then the season's `team_env.json` from that panel (also `-`-prefixed), then waiver and my_week with `SCORER={heuristic,model}` (waiver also `HORIZON={1,3,ros}`, default 3), then the model's weekly track record (`track_record.csv`/`.md`: xP vs realized per finished GW, `live` or `replay`); `SEASON` defaults to 2026-27 and the flat `data/` layout is never written; `make xp GW=n` builds one specific GW's xP and horizon files) / `make matchday` (5-min refresh loop) / `make preflight` (local CI).
 
+### Predicted line-up accuracy (`backend.ml.lineup_predictions`)
+
+Phase 4 needs to know which outlets' team news to trust, so each gameweek a
+snapshot of every outlet's predicted XIs is taken before the lineup lock and
+scored against the official team sheets (`gw/<N>/squads.json`).
+- `python -m backend.ml.lineup_predictions ingest --gw N --raw <file>` maps
+  the names to FPL ids and writes them to `derived/<season>/predictions/gw<N>/`.
+  Unmatched names are kept and never guessed.
+- `... score` writes `predictions/score.json`: starters right per XI, by
+  outlet.
+
+Only ids, URLs and timestamps are stored, never article text. It is one read
+per outlet per gameweek, because some outlets' terms forbid automated
+extraction.
+
 `make fetch` skips settled gameweeks: a past GW whose bootstrap event is
 `finished` and whose cached `live.json` is a complete payload with every fixture
 `finished` (bonus confirmed, not just `finished_provisional`) is not
