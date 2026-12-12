@@ -541,7 +541,7 @@ def run(data_root: Path, season: str, league: int, entry: int, gws: list[int],
                          fixtures_by_event=fixtures,
                          neutral_availability=True, gw_xp=gw_xp,
                          season_panel=minutes_panel, horizon_xp=horizon_xp, horizon=horizon,
-                         prior_season=paths.prior_season(season))
+                         prior_season=paths.prior_season(season), target_gw=event)
         rank_by = result["rank_by"]
         candidates = {
             "no_change": [],

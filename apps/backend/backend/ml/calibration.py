@@ -6,7 +6,7 @@ decisions hinge on?". It scores every served ``xp_gw{N}.parquet`` against the
 season panel's realised minutes and points:
 
 * **M1 — returner calibration.** Predicted start chance and xP against the
-  actual start rate and points, per cohort. ``returner``: averaged at least
+  actual start rate and points, per cohort (defined in ``roles``). ``returner``: averaged at least
   ``RETURNER_PRIOR_MINUTES`` over GWs N-8..N-4 and played 0 minutes in at least
   one of GWs N-3..N-1 (back from injury, a ban or a rest). ``nailed``: 60+
   minutes in each of N-3..N-1. ``other``: everyone else. Reported for all
@@ -60,20 +60,11 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from backend.ml import jsonutil, paths
+from backend.ml import jsonutil, paths, roles
 
 logger = logging.getLogger(__name__)
 
 GKP = 1
-# M1 cohort windows, in gameweeks before the forecast GW N: the "established"
-# window is N-8..N-4, the "recent" window N-3..N-1.
-PRIOR_WINDOW = (8, 4)
-RECENT_WINDOW = 3
-# Minimum "established" gameweeks on record (early season has fewer).
-MIN_PRIOR_GWS = 3
-RETURNER_PRIOR_MINUTES = 60
-NAILED_MINUTES = 60
-COHORTS = ("returner", "nailed", "other")
 # M2: a "start" is 60+ minutes; history needs this many earlier starts.
 START_MINUTES = 60
 MIN_PRIOR_STARTS = 4
@@ -174,37 +165,6 @@ def season_outcomes(panel: pd.DataFrame, season: str) -> pd.DataFrame:
     }).reset_index(drop=True)
 
 
-def _minutes_matrix(outcomes: pd.DataFrame, last_gw: int) -> pd.DataFrame:
-    """code x gw (1..last_gw) minutes *per fixture*.
-
-    A double gameweek's minutes are halved so 180 minutes does not inflate the
-    established average; a blank gameweek (``num_fixtures`` 0) is NaN, because
-    a 0 there is the schedule, not the player; no panel row is 0.
-    """
-    per_fixture = outcomes["minutes"] / outcomes["num_fixtures"].where(outcomes["num_fixtures"] > 0)
-    matrix = (outcomes.assign(per_fixture=per_fixture)
-              .set_index(["code", "gw"])["per_fixture"].unstack("gw"))
-    present = outcomes.assign(one=1.0).set_index(["code", "gw"])["one"].unstack("gw")
-    matrix = matrix.where(present.notna(), 0.0)            # no row = 0, blank stays NaN
-    return matrix.reindex(columns=range(1, last_gw + 1), fill_value=0.0)
-
-
-def _cohort(prior: np.ndarray, recent: np.ndarray) -> str | None:
-    """M1 cohort from established and recent per-fixture minutes (NaN = blank GW).
-
-    None when blanks leave fewer than ``MIN_PRIOR_GWS`` established gameweeks
-    or no recent one: the player cannot be classified.
-    """
-    prior, recent = prior[~np.isnan(prior)], recent[~np.isnan(recent)]
-    if len(prior) < MIN_PRIOR_GWS or len(recent) == 0:
-        return None
-    if prior.mean() >= RETURNER_PRIOR_MINUTES and recent.min() == 0:
-        return "returner"
-    if recent.min() >= NAILED_MINUTES:
-        return "nailed"
-    return "other"
-
-
 def _join_outcomes(forecasts: pd.DataFrame, outcomes: pd.DataFrame) -> pd.DataFrame:
     """Outfield forecasts with the realised GW outcome (0s when unplayed)."""
     outfield = forecasts[forecasts["element_type"] != GKP]
@@ -221,7 +181,8 @@ def returner_rows(forecasts: pd.DataFrame, outcomes: pd.DataFrame,
 
     Only gameweeks whose outcome is in ``outcomes`` (finished) and that have
     at least ``MIN_PRIOR_GWS`` established gameweeks before them are scored;
-    a player whose windows are mostly blank gameweeks is skipped (``_cohort``).
+    a player whose windows are mostly blank gameweeks is skipped
+    (``roles.player_cohort``).
     ``in_squad`` is NA when the gameweek has no squads file.
     """
     finished = set(outcomes["gw"].unique())
@@ -230,18 +191,10 @@ def returner_rows(forecasts: pd.DataFrame, outcomes: pd.DataFrame,
     if joined.empty:
         return pd.DataFrame(columns=["gw", "code", "cohort", "p_start", "xp",
                                      "started", "points", "in_squad"])
-    minutes = _minutes_matrix(outcomes, last)
-    first_back, last_back = PRIOR_WINDOW
+    minutes = roles.minutes_matrix(outcomes, last)
     rows = []
     for row in joined.itertuples(index=False):
-        prior_gws = list(range(max(1, row.gw - first_back), row.gw - last_back + 1))
-        if len(prior_gws) < MIN_PRIOR_GWS:
-            continue
-        recent_gws = list(range(row.gw - RECENT_WINDOW, row.gw))
-        history = minutes.loc[row.code] if row.code in minutes.index else None
-        prior = np.array([history[g] if history is not None else 0.0 for g in prior_gws])
-        recent = np.array([history[g] if history is not None else 0.0 for g in recent_gws])
-        cohort = _cohort(prior, recent)
+        cohort = roles.player_cohort(minutes, row.code, row.gw)
         if cohort is None:
             continue
         squad = squads.get(row.gw)
@@ -260,7 +213,7 @@ def returner_calibration(rows: pd.DataFrame) -> list[dict[str, Any]]:
     scopes = {"all": rows,
               "in_squad": rows[rows["in_squad"].astype("boolean").fillna(False)] if len(rows) else rows}
     for scope, frame in scopes.items():
-        for cohort in COHORTS:
+        for cohort in roles.COHORTS:
             group = frame[frame["cohort"] == cohort] if len(frame) else frame
             out.append({
                 "scope": scope, "cohort": cohort, "n": int(len(group)),
